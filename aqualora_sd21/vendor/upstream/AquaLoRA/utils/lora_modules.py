@@ -65,6 +65,18 @@ def CustomLoRACompatibleLinearforward(self, hidden_states: torch.Tensor, scale: 
 class CustomLoraLoaderMixin(LoraLoaderMixin):
 
     @classmethod
+    def _remove_text_encoder_monkey_patch_classmethod(cls, text_encoder):
+        """Compatibility with Diffusers releases that removed this legacy helper."""
+        remover = getattr(super(), "_remove_text_encoder_monkey_patch_classmethod", None)
+        if remover is not None:
+            remover(text_encoder)
+            return
+        for parent in text_encoder.modules():
+            for child_name, child in list(parent.named_children()):
+                if isinstance(child, PatchedLoraProjection):
+                    setattr(parent, child_name, child.regular_linear_layer)
+
+    @classmethod
     def _modify_text_encoder(
         cls,
         text_encoder,

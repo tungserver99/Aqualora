@@ -56,7 +56,57 @@ from utils.lora_modules import (
 from utils.misc import get_cosine_schedule_with_warmup_lr_end
 from utils.models import SecretEncoder, SecretDecoder, MapperNet
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
+from aqualora_sd21.lora_compat import wrap_legacy_target
+
 logger = get_logger(__name__)
+
+
+def wrap_legacy_lora_target(unet, key):
+    """Restore Diffusers' pre-0.30 LoRA-compatible target layer behavior in 0.32+."""
+    parts = key.split(".")
+    parent = unet
+    for part in parts[:-1]:
+        parent = getattr(parent, part)
+    name = parts[-1]
+    module = getattr(parent, name)
+    wrapped = wrap_legacy_target(module, LoRACompatibleConv, LoRACompatibleLinear)
+    if wrapped is not module:
+        # Keep the exact pretrained Parameter objects and state-dict keys.
+        setattr(parent, name, wrapped)
+    return wrapped
+
+
+def save_native_unet_lora_state(unet, output_dir):
+    with open('../utils/unet_keys.json') as key_file:
+        keys = json.load(key_file)
+    state = {}
+    for key in keys:
+        module = unet
+        for part in key.split('.'):
+            module = getattr(module, part)
+        if module.lora_layer is None:
+            raise RuntimeError(f"Missing AquaLoRA adapter at official target {key}")
+        state[key] = {name: value.detach().cpu() for name, value in module.lora_layer.state_dict().items()}
+    torch.save(state, os.path.join(output_dir, 'aqualora_native_unet_lora.pt'))
+
+
+def load_native_unet_lora_state(unet, input_dir):
+    state_path = os.path.join(input_dir, 'aqualora_native_unet_lora.pt')
+    if not os.path.isfile(state_path):
+        raise FileNotFoundError(f"PPFT checkpoint lacks {state_path}; exact adapter resume is required")
+    state = torch.load(state_path, map_location='cpu', weights_only=True)
+    with open('../utils/unet_keys.json') as key_file:
+        keys = json.load(key_file)
+    if set(state) != set(keys):
+        raise RuntimeError("PPFT checkpoint target list differs from the official AquaLoRA whitelist")
+    for key in keys:
+        module = unet
+        for part in key.split('.'):
+            module = getattr(module, part)
+        if module.lora_layer is None:
+            raise RuntimeError(f"Resume target {key} has no attached AquaLoRA adapter")
+        module.lora_layer.load_state_dict(state[key], strict=True)
 
 def text_encoder_all_modules(text_encoder):
     all_modules = []
@@ -452,9 +502,7 @@ def unet_attn_processors_state_dict(unet) -> Dict[str, torch.tensor]:
     with open('../utils/unet_keys.json') as f:
         unet_keys = json.load(f)
     for key in unet_keys:
-        attn_processor = unet
-        for sub_key in key.split("."):
-            attn_processor = getattr(attn_processor, sub_key)
+        attn_processor = wrap_legacy_lora_target(unet, key)
         for parameter_key, parameter in attn_processor.state_dict().items():
             if 'lora_layer' in parameter_key:
                 parameter_key = parameter_key.replace('lora_layer.', '')
@@ -706,6 +754,7 @@ def main(args):
             for model in models:
                 if isinstance(model, type(accelerator.unwrap_model(unet))):
                     unet_lora_layers_to_save = unet_attn_processors_state_dict(model)
+                    save_native_unet_lora_state(model, output_dir)
                 elif isinstance(model, type(accelerator.unwrap_model(text_encoder))):
                     text_encoder_lora_layers_to_save = text_encoder_lora_state_dict(model)
                 elif isinstance(model, type(accelerator.unwrap_model(msgdecoder))):
@@ -757,11 +806,10 @@ def main(args):
                 raise FileNotFoundError(f"PPFT checkpoint lacks {mapper_path}")
             mapper_.load_state_dict(torch.load(mapper_path, map_location="cpu"), strict=True)
 
-        lora_state_dict, network_alphas = CustomLoraLoaderMixin.lora_state_dict(input_dir)
-        CustomLoraLoaderMixin.load_lora_into_unet(lora_state_dict, network_alphas=network_alphas, unet=unet_)
-        CustomLoraLoaderMixin.load_lora_into_text_encoder(
-            lora_state_dict, network_alphas=network_alphas, text_encoder=text_encoder_
-        )
+        if unet_ is not None:
+            load_native_unet_lora_state(unet_, input_dir)
+        if text_encoder_ is not None:
+            raise RuntimeError("The fixed AquaLoRA SD2.1 protocol keeps the text encoder frozen")
 
     accelerator.register_save_state_pre_hook(save_model_hook)
     accelerator.register_load_state_pre_hook(load_model_hook)

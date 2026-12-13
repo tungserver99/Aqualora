@@ -6,6 +6,8 @@ from pathlib import Path
 
 from aqualora_sd21.audit import load_and_validate_prompts
 from aqualora_sd21.aggregate import assemble
+from aqualora_sd21.environment import ensure_runtimes, pinned_packages
+from aqualora_sd21.lora_compat import wrap_legacy_target
 from aqualora_sd21.metrics import binomial_tail, score_counts, threshold_for_fpr
 
 
@@ -57,6 +59,67 @@ class ArtifactTests(unittest.TestCase):
                 table = list(csv.DictReader(stream))
             self.assertEqual(len(table), 1)
             self.assertEqual(len(table[0]), 18)
+
+
+class LegacyLoraCompatibilityTests(unittest.TestCase):
+    def test_conv_wrapper_preserves_parameters_training_state_and_forward(self):
+        import torch
+
+        class LegacyConv(torch.nn.Conv2d):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.lora_layer = None
+
+        source = torch.nn.Conv2d(2, 3, 3, padding=1)
+        source.eval()
+        sample = torch.randn(1, 2, 5, 5)
+        expected = source(sample)
+        wrapped = wrap_legacy_target(source, LegacyConv, torch.nn.Linear)
+        self.assertIsInstance(wrapped, LegacyConv)
+        self.assertIs(wrapped.weight, source.weight)
+        self.assertIs(wrapped.bias, source.bias)
+        self.assertFalse(wrapped.training)
+        self.assertEqual(set(wrapped.state_dict()), set(source.state_dict()))
+        torch.testing.assert_close(wrapped(sample), expected, rtol=0, atol=0)
+
+    def test_linear_wrapper_preserves_parameters_and_output(self):
+        import torch
+
+        class LegacyLinear(torch.nn.Linear):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.lora_layer = None
+
+        source = torch.nn.Linear(5, 3)
+        sample = torch.randn(4, 5)
+        expected = source(sample)
+        wrapped = wrap_legacy_target(source, torch.nn.Conv2d, LegacyLinear)
+        self.assertIsInstance(wrapped, LegacyLinear)
+        self.assertIs(wrapped.weight, source.weight)
+        self.assertIs(wrapped.bias, source.bias)
+        self.assertEqual(set(wrapped.state_dict()), set(source.state_dict()))
+        torch.testing.assert_close(wrapped(sample), expected, rtol=0, atol=0)
+
+
+class SharedRuntimeTests(unittest.TestCase):
+    def test_one_manifest_pins_shared_diffusion_stack(self):
+        manifest = Path(__file__).parents[1] / "requirements.txt"
+        pins = pinned_packages(manifest)
+        self.assertEqual(pins["torch"], "2.5.1")
+        self.assertEqual(pins["torchvision"], "0.20.1")
+        self.assertEqual(pins["diffusers"], "0.32.2")
+        self.assertEqual(pins["transformers"], "4.44.2")
+        self.assertFalse((manifest.parent / "requirements-teacher.txt").exists())
+        self.assertFalse((manifest.parent / "requirements-student.txt").exists())
+
+    def test_all_stages_share_the_active_python(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch("aqualora_sd21.environment.validate_active_runtime", return_value=Path(sys.executable)):
+            teacher, student = ensure_runtimes()
+        self.assertEqual(teacher, student)
+        self.assertEqual(teacher, Path(sys.executable))
 
 
 if __name__ == "__main__":

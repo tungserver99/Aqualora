@@ -32,6 +32,7 @@ MIN_DISK_GB = float(os.environ.get("AQUALORA_MIN_DISK_GB", "150"))
 def build_protocol() -> dict:
     return {
         "schema_version": 1,
+        "runtime_requirements": protocol.SHARED_RUNTIME,
         "teacher": "sd21-base-512",
         "steps_per_student": protocol.STUDENT_STEPS,
         "student_seed": protocol.STUDENT_SEED,
@@ -116,10 +117,10 @@ def run_pipeline(work: Path) -> int:
         if protocol_audit["disk_free_bytes"] < protocol_audit["minimum_disk_free_bytes"]:
             raise RuntimeError(f"need at least {MIN_DISK_GB:.0f} GiB free for model/data/cache outputs; found {protocol_audit['disk_free_bytes'] / 2**30:.1f} GiB")
         teacher_py, student_py = ensure_runtimes()
-        tinfo, sinfo = cuda_info(teacher_py), cuda_info(student_py)
-        if not tinfo["cuda"] or not sinfo["cuda"]:
-            raise RuntimeError(f"CUDA is required in both isolated runtimes; teacher={tinfo}, student={sinfo}")
-        protocol_audit["runtimes"] = {"teacher": tinfo, "student": sinfo}
+        runtime_info = cuda_info(teacher_py)
+        if not runtime_info["cuda"]:
+            raise RuntimeError(f"CUDA is required in the active shared runtime; runtime={runtime_info}")
+        protocol_audit["runtime"] = runtime_info
         protocol_audit["status"] = "ready"
         atomic_json(work / "preflight.json", protocol_audit)
         stage = "data_assets"

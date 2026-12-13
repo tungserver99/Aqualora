@@ -30,8 +30,9 @@ def sha(path: Path) -> str:
     return h.hexdigest()
 
 
-def python_for(env_name: str) -> str:
-    return os.environ.get(env_name, sys.executable)
+def python_for() -> str:
+    """All subprocess stages intentionally share the active project interpreter."""
+    return sys.executable
 
 
 def download_teacher() -> None:
@@ -88,7 +89,7 @@ def train_stage1() -> None:
             temp = compatible.with_suffix(".partial.pth"); temp.write_bytes(final.read_bytes()); temp.replace(compatible)
         return
     latest = out / "checkpoints" / "latest_state.pth"
-    args = [python_for("AQUALORA_TEACHER_PYTHON"), str(TRAIN / "latent_wm_pretrain.py"),
+    args = [python_for(), str(TRAIN / "latent_wm_pretrain.py"),
             "--pretrained_model_name_or_path", str(MODEL_DIR), "--epochs", "40", "--batch_size", "5",
             "--bit_num", "48", "--dataset", str(DATA / "stage1_coco" / "train"), "--output_dir", str(out),
             "--lr", "0.001", "--seed", "0", "--run_identity", identity_hash]
@@ -139,7 +140,7 @@ def train_ppft() -> None:
     if final.is_file() and not summary_path.is_file():
         raise RuntimeError("PPFT output exists without a verified step summary; refusing to assume it is complete")
     train_dir = Path(ppft_manifest["image_dir"])
-    run([python_for("AQUALORA_TEACHER_PYTHON"), "-m", "accelerate.commands.launch", "--mixed_precision=fp16",
+    run([python_for(), "-m", "accelerate.commands.launch", "--mixed_precision=fp16",
          str(TRAIN / "ppft_train.py"), "--pretrained_model_name_or_path", str(MODEL_DIR),
          "--revision", TEACHER_REVISION, "--train_data_dir", str(train_dir), "--caption_column", "text",
          "--resolution=512", "--dataloader_num_workers=0", "--train_batch_size=12", "--num_train_epochs=30",
@@ -185,13 +186,13 @@ def materialize_and_merge() -> Path:
     key_dir = TEACHER / "ppft" / key
     key_lora = key_dir / "pytorch_lora_weights.safetensors"
     if not key_lora.exists():
-        run([python_for("AQUALORA_TEACHER_PYTHON"), str(UPSTREAM / "scripts" / "create_wm_lora.py"),
+        run([python_for(), str(UPSTREAM / "scripts" / "create_wm_lora.py"),
              "--train_folder", str(TEACHER / "ppft"), "--scale", str(WATERMARK_SCALE), "--msg_bits", "48", "--hidinfo", key], UPSTREAM / "scripts")
     merged = TEACHER / "merged"
     ready = merged / ".aqualora_merge.json"
     if ready.exists():
         return merged
-    run([python_for("AQUALORA_TEACHER_PYTHON"), "-m", "aqualora_sd21.merge_teacher", "--base", str(MODEL_DIR),
+    run([python_for(), "-m", "aqualora_sd21.merge_teacher", "--base", str(MODEL_DIR),
          "--lora", str(key_dir), "--output", str(merged)], ROOT.parent)
     return merged
 

@@ -9,6 +9,8 @@ JANUS_IMAGE_SEED = 100000
 MESSAGE_BITS = 48
 WATERMARK_SCALE = 1.05
 TARGET_FPRS = (1e-6, 0.01)
+SHARED_RUNTIME = {"python": "3.10-3.12", "torch": "2.5.1", "torchvision": "0.20.1",
+                  "diffusers": "0.32.2", "transformers": "4.44.2", "cuda_wheel": "12.1"}
 
 SOURCES = {
     "aqualora": {"url": "https://github.com/Georgefwt/AquaLoRA.git", "commit": "62fb5cf186050dd4e3bce0bfe15068872fc57d62"},

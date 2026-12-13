@@ -1,13 +1,11 @@
-"""Validate externally managed teacher and student Python runtimes."""
+"""Validate the single active Python/CUDA runtime against the project's pins."""
 
 from __future__ import annotations
 
-import json
-import os
 import re
-import subprocess
 import sys
 from pathlib import Path
+from importlib.metadata import PackageNotFoundError, version
 
 ROOT = Path(__file__).resolve().parent
 
@@ -25,44 +23,28 @@ def pinned_packages(manifest: Path) -> dict[str, str]:
     return packages
 
 
-def validate_runtime(name: str, interpreter: str | None, manifest: Path,
-                     torch_version: str, torchvision_version: str) -> Path:
-    if not interpreter:
-        raise RuntimeError(
-            f"Set AQUALORA_{name.upper()}_PYTHON to the Python executable of the preinstalled {name} environment. "
-            "Runtime creation and package installation are intentionally left to the server administrator."
-        )
-    python = Path(interpreter).expanduser().resolve()
-    if not python.is_file():
-        raise FileNotFoundError(f"configured {name} Python executable does not exist: {python}")
-    expected = pinned_packages(manifest)
-    expected.update({"torch": torch_version, "torchvision": torchvision_version})
-    probe = (
-        "import importlib.metadata as m,json,sys; "
-        "names=json.loads(sys.argv[1]); result={}; "
-        "[(result.__setitem__(n,m.version(n))) for n in names]; "
-        "print(json.dumps({'python':sys.version,'packages':result}))"
-    )
-    try:
-        output = subprocess.run([str(python), "-c", probe, json.dumps(list(expected))],
-                                check=True, capture_output=True, text=True)
-    except subprocess.CalledProcessError as exc:
-        detail = (exc.stdout + exc.stderr).strip()
-        raise RuntimeError(f"could not inspect the preinstalled {name} runtime {python}: {detail}") from exc
-    actual = json.loads(output.stdout.strip().splitlines()[-1])
-    mismatches = [f"{package}=={actual['packages'].get(package, '<missing>')} (required {version})"
-                  for package, version in expected.items()
-                  if actual["packages"].get(package, "").split("+", 1)[0] != version]
+def validate_active_runtime() -> Path:
+    if not (3, 10) <= sys.version_info[:2] <= (3, 12):
+        raise RuntimeError(f"Use Python 3.10-3.12 in the active environment; found {sys.version.split()[0]}")
+    python = Path(sys.executable).resolve()
+    expected = pinned_packages(ROOT / "requirements.txt")
+    actual = {}
+    for package in expected:
+        try:
+            actual[package] = version(package)
+        except PackageNotFoundError:
+            actual[package] = "<missing>"
+    mismatches = [f"{package}=={actual[package]} (required {required})"
+                  for package, required in expected.items()
+                  if actual[package].split("+", 1)[0] != required]
     if mismatches:
-        raise RuntimeError(f"preinstalled {name} runtime {python} does not match pinned requirements: "
-                           + ", ".join(mismatches))
-    print(f"Validated external {name} runtime: {python} ({actual['python'].split()[0]})")
+        raise RuntimeError("The active Python environment does not match aqualora_sd21/requirements.txt: "
+                           + ", ".join(mismatches)
+                           + ". Install the unified pins in this same environment, then rerun; no environment is created here.")
+    print(f"Validated the active shared runtime: {python} (Python {sys.version.split()[0]})")
     return python
 
 
 def ensure_runtimes() -> tuple[Path, Path]:
-    teacher = validate_runtime("teacher", os.environ.get("AQUALORA_TEACHER_PYTHON"),
-                               ROOT / "requirements-teacher.txt", "2.0.1", "0.15.2")
-    student = validate_runtime("student", os.environ.get("AQUALORA_STUDENT_PYTHON") or sys.executable,
-                               ROOT / "requirements-student.txt", "2.5.1", "0.20.1")
-    return teacher, student
+    python = validate_active_runtime()
+    return python, python
