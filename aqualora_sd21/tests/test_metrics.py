@@ -108,32 +108,26 @@ class StudentImageLoaderTests(unittest.TestCase):
         torch.testing.assert_close(actual, expected.unsqueeze(0), rtol=0, atol=0)
 
 
-class CocoDownloadFallbackTests(unittest.TestCase):
-    def test_official_tls_failure_uses_hash_pinned_hugging_face_mirror(self):
-        import urllib.error
+class CocoDownloadTests(unittest.TestCase):
+    def test_download_uses_official_http_url_and_atomic_partial_file(self):
+        from io import BytesIO
         from unittest.mock import patch
         from aqualora_sd21 import data_assets
         from aqualora_sd21.protocol import COCO_TRAIN_ARCHIVE
 
         with tempfile.TemporaryDirectory() as tmp:
             archive = Path(tmp) / "train2017.zip"
-            payload = b"small mocked mirror payload"
-
-            def fake_hf_download(**kwargs):
-                target = Path(kwargs["local_dir"]) / kwargs["filename"]
-                target.write_bytes(payload)
-                return target
-
-            with patch.object(data_assets.urllib.request, "urlopen",
-                              side_effect=urllib.error.URLError("certificate hostname mismatch")), \
-                 patch.object(data_assets, "hf_hub_download", side_effect=fake_hf_download) as hub_download, \
-                 patch.object(data_assets, "sha", return_value=COCO_TRAIN_ARCHIVE["mirror_sha256"]):
+            payload = b"small mocked official archive payload"
+            with patch.object(data_assets.urllib.request, "urlopen", return_value=BytesIO(payload)) as urlopen, \
+                 patch.object(data_assets, "sha", return_value="ab" * 32):
                 source = data_assets.download_coco_archive(archive)
 
             self.assertEqual(archive.read_bytes(), payload)
-            self.assertEqual(source["source"], "huggingface_pinned_mirror")
-            self.assertEqual(source["revision"], COCO_TRAIN_ARCHIVE["mirror_revision"])
-            self.assertEqual(hub_download.call_args.kwargs["repo_id"], COCO_TRAIN_ARCHIVE["mirror_repo"])
+            self.assertEqual(source["source"], "official")
+            request, = urlopen.call_args.args
+            self.assertEqual(request.full_url, COCO_TRAIN_ARCHIVE["official_url"])
+            self.assertTrue(request.full_url.startswith("http://"))
+            self.assertEqual(urlopen.call_args.kwargs["timeout"], 60)
 
 
 class LegacyLoraCompatibilityTests(unittest.TestCase):

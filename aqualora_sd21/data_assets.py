@@ -71,46 +71,11 @@ def download_coco_archive(archive: Path) -> dict:
     archive.parent.mkdir(parents=True, exist_ok=True)
     request = urllib.request.Request(COCO_URL, headers={"User-Agent": "AquaLoRA-SD21-benchmark/1.0"})
     partial = archive.with_suffix(archive.suffix + ".partial")
-    try:
-        with urllib.request.urlopen(request) as response, partial.open("wb") as output:
-            shutil.copyfileobj(response, output, length=8 << 20)
-        partial.replace(archive)
-        source = {"source": "official", "url": COCO_URL, "archive_sha256": sha(archive)}
-    except urllib.error.URLError as official_error:
-        partial.unlink(missing_ok=True)
-        print(f"Official COCO host unavailable ({official_error}); using pinned Hugging Face mirror.", flush=True)
-        try:
-            downloaded = Path(hf_hub_download(
-                repo_id=COCO_TRAIN_ARCHIVE["mirror_repo"],
-                filename=COCO_TRAIN_ARCHIVE["mirror_file"],
-                repo_type="dataset",
-                revision=COCO_TRAIN_ARCHIVE["mirror_revision"],
-                local_dir=str(archive.parent),
-                local_dir_use_symlinks=False,
-                token=os.environ.get("HF_TOKEN"),
-            ))
-            if downloaded.resolve() != archive.resolve():
-                shutil.copy2(downloaded, archive)
-            digest = sha(archive)
-            if digest != COCO_TRAIN_ARCHIVE["mirror_sha256"]:
-                archive.unlink(missing_ok=True)
-                raise RuntimeError(
-                    f"pinned COCO mirror SHA256 mismatch: expected {COCO_TRAIN_ARCHIVE['mirror_sha256']}, got {digest}"
-                )
-            source = {
-                "source": "huggingface_pinned_mirror",
-                "repo": COCO_TRAIN_ARCHIVE["mirror_repo"],
-                "revision": COCO_TRAIN_ARCHIVE["mirror_revision"],
-                "file": COCO_TRAIN_ARCHIVE["mirror_file"],
-                "archive_sha256": digest,
-                "official_url_error": str(official_error),
-            }
-        except Exception as mirror_error:
-            partial.unlink(missing_ok=True)
-            raise RuntimeError(
-                "Could not download COCO train2017.zip from the official host or its pinned Hugging Face mirror. "
-                f"Official error: {official_error}; mirror error: {mirror_error}"
-            ) from mirror_error
+    with urllib.request.urlopen(request, timeout=60) as response, partial.open("wb") as output:
+        shutil.copyfileobj(response, output, length=8 << 20)
+        output.flush()
+    partial.replace(archive)
+    source = {"source": "official", "url": COCO_URL, "archive_sha256": sha(archive)}
     atomic_json(archive.parent / ".coco_train_source.json", source)
     return source
 

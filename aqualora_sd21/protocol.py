@@ -22,11 +22,7 @@ AUTHOR_CHECKPOINT = {"repo": "georgefen/AquaLoRA-Models", "revision": "98688b2a1
                      "sha256": "5afd156bed5a4450891966d6baf6a5cd55c5f0946dfcdabfacfefa22edc1a90b"}
 AUTHOR_PPFT_DATASET = {"repo": "georgefen/Gustavosta-sample", "revision": "a9f0ca01b5a9e8c624d45369e6ef78e1068c3da7"}
 COCO_TRAIN_ARCHIVE = {
-    "official_url": "https://images.cocodataset.org/zips/train2017.zip",
-    "mirror_repo": "pcuenq/coco-2017-mirror",
-    "mirror_revision": "5200d2cffae8121713bec767b4693bdafc0eeb0b",
-    "mirror_file": "train2017.zip",
-    "mirror_sha256": "69a8bb58ea5f8f99d24875f21416de2e9ded3178e903f1f7603e283b9e06d929",
+    "official_url": "http://images.cocodataset.org/zips/train2017.zip",
 }
 
 MODELS = {
