@@ -90,6 +90,7 @@ def command(python: Path | str, args: list[str], stage: str, work: Path, cwd: Pa
     env = os.environ.copy()
     env["AQUALORA_WORK"] = str(work.resolve())
     env["PYTHONUNBUFFERED"] = "1"
+    env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     cmd = [str(python), *args]
     header = f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] {stage}\n$ " + " ".join(cmd) + "\n"
     print(header, end="", flush=True)
