@@ -71,9 +71,25 @@ def download_coco_archive(archive: Path) -> dict:
     archive.parent.mkdir(parents=True, exist_ok=True)
     request = urllib.request.Request(COCO_URL, headers={"User-Agent": "AquaLoRA-SD21-benchmark/1.0"})
     partial = archive.with_suffix(archive.suffix + ".partial")
+    print(f"Downloading COCO train2017 from {COCO_URL}", flush=True)
+    downloaded = 0
+    report_every = 256 << 20
     with urllib.request.urlopen(request, timeout=60) as response, partial.open("wb") as output:
-        shutil.copyfileobj(response, output, length=8 << 20)
+        total = int(response.headers.get("Content-Length") or 0)
+        while True:
+            chunk = response.read(8 << 20)
+            if not chunk:
+                break
+            output.write(chunk)
+            downloaded += len(chunk)
+            if downloaded >= report_every:
+                if total:
+                    print(f"COCO train2017: {downloaded / 2**30:.2f}/{total / 2**30:.2f} GiB ({downloaded / total:.1%})", flush=True)
+                else:
+                    print(f"COCO train2017: {downloaded / 2**30:.2f} GiB downloaded", flush=True)
+                report_every += 256 << 20
         output.flush()
+    print(f"COCO train2017 download finished ({downloaded / 2**30:.2f} GiB); verifying archive", flush=True)
     partial.replace(archive)
     source = {"source": "official", "url": COCO_URL, "archive_sha256": sha(archive)}
     atomic_json(archive.parent / ".coco_train_source.json", source)

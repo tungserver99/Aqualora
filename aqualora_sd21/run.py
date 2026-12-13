@@ -87,11 +87,29 @@ def run_preflight(work: Path) -> dict:
 def command(python: Path | str, args: list[str], stage: str, work: Path, cwd: Path = REPO) -> None:
     logs = work / "logs"; logs.mkdir(parents=True, exist_ok=True)
     log = logs / f"{stage}.log"
-    env = os.environ.copy(); env["AQUALORA_WORK"] = str(work.resolve())
-    with log.open("a", encoding="utf-8") as stream:
-        stream.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] {stage}\n$ {python} " + " ".join(args) + "\n")
+    env = os.environ.copy()
+    env["AQUALORA_WORK"] = str(work.resolve())
+    env["PYTHONUNBUFFERED"] = "1"
+    cmd = [str(python), *args]
+    header = f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] {stage}\n$ " + " ".join(cmd) + "\n"
+    print(header, end="", flush=True)
+    with log.open("ab") as stream:
+        stream.write(header.encode("utf-8"))
         stream.flush()
-        subprocess.run([str(python), *args], cwd=cwd, env=env, stdout=stream, stderr=subprocess.STDOUT, check=True)
+        process = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
+        assert process.stdout is not None
+        while True:
+            chunk = process.stdout.read(8192)
+            if not chunk:
+                break
+            stream.write(chunk)
+            stream.flush()
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+        returncode = process.wait()
+    print(flush=True)
+    if returncode:
+        raise subprocess.CalledProcessError(returncode, cmd)
 
 
 def cuda_info(python: Path) -> dict:
