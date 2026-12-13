@@ -43,6 +43,22 @@ def image_name(i):
     return f'sample_{i:06d}.png'
 
 
+def load_images(folder, ids, size=512):
+    """Load RGB PNGs with the same resize and [-1, 1] transform as the source harness."""
+    import numpy as np
+    import torch
+    from PIL import Image
+
+    out = []
+    for i in ids:
+        with Image.open(Path(folder) / image_name(i)) as im:
+            im = im.convert('RGB')
+            if size and im.size != (size, size):
+                im = im.resize((size, size), Image.Resampling.LANCZOS)
+            out.append(torch.from_numpy(np.array(im, copy=True)).permute(2, 0, 1).float() / 127.5 - 1)
+    return torch.stack(out).cuda()
+
+
 def log(message):
     print(f'[{time.strftime("%Y-%m-%d %H:%M:%S")}] {message}', flush=True)
 

@@ -7,7 +7,7 @@ from pathlib import Path
 from aqualora_sd21.audit import load_and_validate_prompts
 from aqualora_sd21.aggregate import assemble
 from aqualora_sd21.environment import ensure_runtimes, pinned_packages
-from aqualora_sd21.lora_compat import wrap_legacy_target
+from aqualora_sd21.lora_compat import install_legacy_scale_forward, legacy_scale_for, wrap_legacy_target
 from aqualora_sd21.metrics import binomial_tail, score_counts, threshold_for_fpr
 
 
@@ -61,6 +61,53 @@ class ArtifactTests(unittest.TestCase):
             self.assertEqual(len(table[0]), 18)
 
 
+class StudentImageLoaderTests(unittest.TestCase):
+    def test_project_loader_preserves_source_rgb_normalization(self):
+        import importlib.util
+        import sys
+        import types
+        import numpy as np
+        import torch
+        from unittest.mock import patch
+
+        student_dir = Path(__file__).parents[1] / "student"
+        spec = importlib.util.spec_from_file_location("aqualora_student_common", student_dir / "common.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        class FakeImage:
+            size = (2, 2)
+
+            def __init__(self):
+                self.rgb = np.array([
+                    [[0, 127, 255], [255, 127, 0]],
+                    [[32, 64, 96], [96, 64, 32]],
+                ], dtype=np.uint8)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def convert(self, mode):
+                if mode != "RGB":
+                    raise AssertionError(f"expected RGB conversion, got {mode}")
+                return self
+
+            def __array__(self, dtype=None):
+                return np.asarray(self.rgb, dtype=dtype)
+
+        image_api = types.SimpleNamespace(open=lambda _path: FakeImage(), Resampling=types.SimpleNamespace(LANCZOS=1))
+        pil_module = types.ModuleType("PIL")
+        pil_module.Image = image_api
+        with patch.dict(sys.modules, {"PIL": pil_module}), patch.object(torch.Tensor, "cuda", lambda self: self):
+            actual = module.load_images("unused", [0], size=2)
+
+        expected = torch.from_numpy(FakeImage().rgb.copy()).permute(2, 0, 1).float() / 127.5 - 1
+        torch.testing.assert_close(actual, expected.unsqueeze(0), rtol=0, atol=0)
+
+
 class LegacyLoraCompatibilityTests(unittest.TestCase):
     def test_conv_wrapper_preserves_parameters_training_state_and_forward(self):
         import torch
@@ -99,6 +146,45 @@ class LegacyLoraCompatibilityTests(unittest.TestCase):
         self.assertIs(wrapped.bias, source.bias)
         self.assertEqual(set(wrapped.state_dict()), set(source.state_dict()))
         torch.testing.assert_close(wrapped(sample), expected, rtol=0, atol=0)
+
+    def test_vector_scale_reaches_legacy_adapter_and_mapper_gradient_survives_checkpointing(self):
+        import torch
+        from torch import nn
+
+        class LegacyAdapter(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.lora_layer = nn.Linear(2, 1, bias=False)
+                nn.init.ones_(self.lora_layer.weight)
+
+            def forward(self, sample):
+                scale = legacy_scale_for(self)
+                return self.lora_layer(sample) * scale.sum(dim=-1, keepdim=True)
+
+        class DiffusersLikeUNet(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.target = LegacyAdapter()
+
+            def forward(self, sample, cross_attention_kwargs=None):
+                scale = (cross_attention_kwargs or {}).get("scale", 1.0)
+                # Diffusers 0.32 checks scalar scale values here before PEFT handling.
+                if scale == 1.0:
+                    pass
+                return torch.utils.checkpoint.checkpoint(self.target, sample, use_reentrant=False)
+
+        unet = install_legacy_scale_forward(DiffusersLikeUNet())
+        mapper = nn.Linear(2, 2, bias=False)
+        nn.init.ones_(mapper.weight)
+        secret = torch.tensor([[1.0, -0.25]])
+        sample = torch.tensor([[2.0, 3.0]], requires_grad=True)
+        scale = mapper(secret)
+        output = torch.utils.checkpoint.checkpoint(
+            lambda x: unet(x, cross_attention_kwargs={"scale": scale}), sample, use_reentrant=False
+        )
+        output.sum().backward()
+        self.assertIsNotNone(mapper.weight.grad)
+        self.assertGreater(float(mapper.weight.grad.abs().sum()), 0.0)
 
 
 class SharedRuntimeTests(unittest.TestCase):

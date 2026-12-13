@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import types
+from contextvars import ContextVar
+import torch
 from torch import nn
+
+_ACTIVE_LEGACY_LORA_SCALE = ContextVar("aqualora_legacy_lora_scale", default=None)
 
 
 def wrap_legacy_target(module, legacy_conv_cls, legacy_linear_cls):
@@ -26,3 +31,70 @@ def wrap_legacy_target(module, legacy_conv_cls, legacy_linear_cls):
     wrapped.bias = module.bias
     wrapped.train(module.training)
     return wrapped
+
+
+def legacy_scale_for(module, fallback=1.0):
+    """Read per-call AquaLoRA scale, retained on the module for checkpoint recompute."""
+    return getattr(module, "_aqualora_lora_scale", fallback)
+
+
+def install_legacy_scale_forward(unet):
+    """Keep vector watermark scales out of Diffusers' scalar/PEFT scale handling.
+
+    Diffusers 0.32 pops ``scale`` from cross_attention_kwargs and applies it as a
+    scalar PEFT multiplier. AquaLoRA instead needs the [batch, rank] tensor in
+    its legacy adapter forwards. The per-module tensor is retained after forward
+    because gradient checkpointing recomputes these layers during backward. A
+    scoped checkpoint shim adds the scale tensor as an explicit checkpoint input
+    so gradients continue to reach the mapper during recomputation.
+    """
+    if getattr(unet, "_aqualora_legacy_scale_forward_installed", False):
+        return unet
+
+    original_forward = unet.forward
+    legacy_layers = tuple(layer for layer in unet.modules()
+                         if getattr(layer, "lora_layer", None) is not None)
+
+    from torch.utils import checkpoint as checkpoint_api
+    original_checkpoint = checkpoint_api.checkpoint
+    if not getattr(original_checkpoint, "_aqualora_scale_aware", False):
+        def checkpoint_with_legacy_scale(function, *args, **kwargs):
+            active = _ACTIVE_LEGACY_LORA_SCALE.get()
+            if active is None or not isinstance(active[0], torch.Tensor):
+                return original_checkpoint(function, *args, **kwargs)
+            _scale, layers = active
+
+            def recompute_with_scale(*checkpoint_args):
+                *function_args, checkpoint_scale = checkpoint_args
+                for layer in layers:
+                    layer._aqualora_lora_scale = checkpoint_scale
+                token = _ACTIVE_LEGACY_LORA_SCALE.set((checkpoint_scale, layers))
+                try:
+                    return function(*function_args)
+                finally:
+                    _ACTIVE_LEGACY_LORA_SCALE.reset(token)
+
+            return original_checkpoint(recompute_with_scale, *args, _scale, **kwargs)
+
+        checkpoint_with_legacy_scale._aqualora_scale_aware = True
+        checkpoint_api.checkpoint = checkpoint_with_legacy_scale
+
+    def forward_with_legacy_scale(self, *args, **kwargs):
+        cross_kwargs = kwargs.get("cross_attention_kwargs")
+        scale = 1.0
+        if isinstance(cross_kwargs, dict):
+            cross_kwargs = dict(cross_kwargs)
+            scale = cross_kwargs.pop("scale", 1.0)
+            kwargs["cross_attention_kwargs"] = cross_kwargs or None
+        self._aqualora_active_scale = scale
+        for layer in legacy_layers:
+            layer._aqualora_lora_scale = scale
+        token = _ACTIVE_LEGACY_LORA_SCALE.set((scale, legacy_layers) if isinstance(scale, torch.Tensor) else None)
+        try:
+            return original_forward(*args, **kwargs)
+        finally:
+            _ACTIVE_LEGACY_LORA_SCALE.reset(token)
+
+    unet.forward = types.MethodType(forward_with_legacy_scale, unet)
+    unet._aqualora_legacy_scale_forward_installed = True
+    return unet

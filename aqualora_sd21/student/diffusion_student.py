@@ -23,8 +23,8 @@ import numpy as np
 import torch
 
 from common import (DATA, MODELS, RUNS, STEPS, N_TEST, N_TRAIN, BATCH, LR, CHECK_EVERY, SEED, read, write, sha,
-                    image_name, log, policy, prompts, finite, save_pngs, manifest, complete, rank_of, run_dir,
-                    trusted_image_hashes)
+                    image_name, load_images, log, policy, prompts, finite, save_pngs, manifest, complete, rank_of,
+                    run_dir, trusted_image_hashes)
 
 ARCH = {'sd14': dict(model='sd14', sd=True), 'bksdm': dict(model='bk_sdm_small', sd=True),
         'sana': dict(model='sana_600m', sd=False)}
@@ -67,7 +67,6 @@ def cache(student):
             v = pipe.encode_prompt([rows[i]['text'] for i in ids], device='cuda', num_images_per_prompt=1,
                                    do_classifier_free_guidance=False, **prompt_kwargs(student))
             finite('cached text embedding', v[0])
-            from verifier import load_images
             x = load_images(src, ids)
             posterior = pipe.vae.encode(x)
             if ARCH[student]['sd']:

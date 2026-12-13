@@ -5,6 +5,7 @@ from contextlib import nullcontext
 from typing import Callable, Dict, List, Optional, Union
 from diffusers.models.lora import text_encoder_attn_modules, text_encoder_mlp_modules, PatchedLoraProjection
 from diffusers.models.lora import LoRALinearLayer, LoRAConv2dLayer, LoRACompatibleConv, LoRACompatibleLinear
+from aqualora_sd21.lora_compat import legacy_scale_for
 
 def CustomLoRALinearLayerforward(self, hidden_states: torch.Tensor, scale: float = 1.0):
     orig_dtype = hidden_states.dtype
@@ -44,6 +45,7 @@ def CustomLoRAConv2dLayerforward(self, hidden_states: torch.Tensor, scale: float
     return up_hidden_states.to(orig_dtype)
 
 def CustomLoRACompatibleConvforward(self, hidden_states: torch.Tensor, scale: float = 1.0):
+    scale = legacy_scale_for(self, scale)
     if self.lora_layer is None:
         # make sure to the functional Conv2D function as otherwise torch.compile's graph will break
         # see: https://github.com/huggingface/diffusers/pull/4315
@@ -54,6 +56,7 @@ def CustomLoRACompatibleConvforward(self, hidden_states: torch.Tensor, scale: fl
         return super(LoRACompatibleConv, self).forward(hidden_states) + self.lora_layer(hidden_states, scale)
 
 def CustomLoRACompatibleLinearforward(self, hidden_states: torch.Tensor, scale: float = 1.0):
+    scale = legacy_scale_for(self, scale)
     if self.lora_layer is None:
         out = super(LoRACompatibleLinear, self).forward(hidden_states)
         return out

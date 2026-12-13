@@ -57,7 +57,7 @@ from utils.misc import get_cosine_schedule_with_warmup_lr_end
 from utils.models import SecretEncoder, SecretDecoder, MapperNet
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
-from aqualora_sd21.lora_compat import wrap_legacy_target
+from aqualora_sd21.lora_compat import install_legacy_scale_forward, wrap_legacy_target
 
 logger = get_logger(__name__)
 
@@ -736,6 +736,7 @@ def main(args):
             if module.lora_layer is not None:
                 module.lora_layer.forward = types.MethodType(CustomLoRALinearLayerforward, module.lora_layer)
 
+    install_legacy_scale_forward(unet)
 
     # The text encoder comes from 🤗 transformers, so we cannot directly modify it.
     # So, instead, we monkey-patch the forward calls of its attention-blocks.
