@@ -1,71 +1,68 @@
-"""Create isolated teacher and student Python runtimes from pinned manifests."""
+"""Validate externally managed teacher and student Python runtimes."""
 
 from __future__ import annotations
 
 import json
-import hashlib
 import os
-import platform
+import re
 import subprocess
 import sys
-import venv
 from pathlib import Path
 
-from aqualora_sd21.audit import atomic_json
-
 ROOT = Path(__file__).resolve().parent
-WORK = Path(os.environ.get("AQUALORA_WORK", ROOT / "work")).resolve()
-ENV_ROOT = WORK / "envs"
 
 
-def python_in(env: Path) -> Path:
-    return env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+def pinned_packages(manifest: Path) -> dict[str, str]:
+    packages = {}
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = re.fullmatch(r"([A-Za-z0-9_.-]+)==([A-Za-z0-9_.+-]+)", line)
+        if not match:
+            raise ValueError(f"unsupported requirement syntax in {manifest.name}: {line}")
+        packages[match.group(1)] = match.group(2)
+    return packages
 
 
-def run(cmd: list[str], log: Path) -> None:
-    log.parent.mkdir(parents=True, exist_ok=True)
-    with log.open("a", encoding="utf-8") as f:
-        f.write("$ " + " ".join(cmd) + "\n"); f.flush()
-        subprocess.run(cmd, check=True, stdout=f, stderr=subprocess.STDOUT)
-
-
-def ensure_environment(name: str, override: str | None, torch_spec: str, torchvision_spec: str, torch_index: str) -> Path:
-    if override:
-        path = Path(override).resolve()
-        if not path.is_file():
-            raise FileNotFoundError(f"configured {name} interpreter does not exist: {path}")
-        return path
-    if platform.system() != "Linux":
-        raise RuntimeError("GPU experiment setup is supported on Linux; use the Python support environment only for CPU checks")
-    env = ENV_ROOT / name
-    python = python_in(env)
-    log = WORK / "logs" / f"environment-{name}.log"
-    if not python.exists():
-        env.parent.mkdir(parents=True, exist_ok=True)
-        venv.EnvBuilder(with_pip=True).create(env)
-    manifest = ROOT / f"requirements-{name}.txt"
-    marker = env / ".aqualora_environment.json"
-    requirements_hash = hashlib.sha256(manifest.read_bytes()).hexdigest()
-    if marker.exists():
-        saved = json.loads(marker.read_text(encoding="utf-8"))
-        if saved.get("torch") != torch_spec or saved.get("torchvision") != torchvision_spec or saved.get("requirements_sha256") != requirements_hash:
-            raise RuntimeError(f"{name} runtime pins differ from existing environment; use a new AQUALORA_WORK")
-        return python
-    if not python.exists():
-        raise RuntimeError(f"failed to create isolated Python environment at {python}")
-    if not (env / ("Scripts/pip.exe" if os.name == "nt" else "bin/pip")).exists():
-        raise RuntimeError(f"environment is incomplete at {env}; remove that new work environment and rerun")
-    run([str(python), "-m", "pip", "install", "--upgrade", "pip"], log)
-    run([str(python), "-m", "pip", "install", torch_spec, torchvision_spec, "--index-url", torch_index], log)
-    run([str(python), "-m", "pip", "install", "-r", str(manifest)], log)
-    atomic_json(marker, {"python": str(python), "torch": torch_spec, "torchvision": torchvision_spec,
-                "torch_index": torch_index, "requirements_sha256": requirements_hash})
+def validate_runtime(name: str, interpreter: str | None, manifest: Path,
+                     torch_version: str, torchvision_version: str) -> Path:
+    if not interpreter:
+        raise RuntimeError(
+            f"Set AQUALORA_{name.upper()}_PYTHON to the Python executable of the preinstalled {name} environment. "
+            "Runtime creation and package installation are intentionally left to the server administrator."
+        )
+    python = Path(interpreter).expanduser().resolve()
+    if not python.is_file():
+        raise FileNotFoundError(f"configured {name} Python executable does not exist: {python}")
+    expected = pinned_packages(manifest)
+    expected.update({"torch": torch_version, "torchvision": torchvision_version})
+    probe = (
+        "import importlib.metadata as m,json,sys; "
+        "names=json.loads(sys.argv[1]); result={}; "
+        "[(result.__setitem__(n,m.version(n))) for n in names]; "
+        "print(json.dumps({'python':sys.version,'packages':result}))"
+    )
+    try:
+        output = subprocess.run([str(python), "-c", probe, json.dumps(list(expected))],
+                                check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stdout + exc.stderr).strip()
+        raise RuntimeError(f"could not inspect the preinstalled {name} runtime {python}: {detail}") from exc
+    actual = json.loads(output.stdout.strip().splitlines()[-1])
+    mismatches = [f"{package}=={actual['packages'].get(package, '<missing>')} (required {version})"
+                  for package, version in expected.items()
+                  if actual["packages"].get(package, "").split("+", 1)[0] != version]
+    if mismatches:
+        raise RuntimeError(f"preinstalled {name} runtime {python} does not match pinned requirements: "
+                           + ", ".join(mismatches))
+    print(f"Validated external {name} runtime: {python} ({actual['python'].split()[0]})")
     return python
 
 
 def ensure_runtimes() -> tuple[Path, Path]:
-    teacher = ensure_environment("teacher", os.environ.get("AQUALORA_TEACHER_PYTHON"), "torch==2.0.1", "torchvision==0.15.2",
-                                 "https://download.pytorch.org/whl/cu118")
-    student = ensure_environment("student", os.environ.get("AQUALORA_STUDENT_PYTHON"), "torch==2.5.1",
-                                 "torchvision==0.20.1", "https://download.pytorch.org/whl/cu121")
+    teacher = validate_runtime("teacher", os.environ.get("AQUALORA_TEACHER_PYTHON"),
+                               ROOT / "requirements-teacher.txt", "2.0.1", "0.15.2")
+    student = validate_runtime("student", os.environ.get("AQUALORA_STUDENT_PYTHON") or sys.executable,
+                               ROOT / "requirements-student.txt", "2.5.1", "0.20.1")
     return teacher, student
