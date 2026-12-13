@@ -1,0 +1,66 @@
+/.venv/
+/wmq_runs/
+/output_artifacts/
+__pycache__/
+/output/
+/output.zip
+/output_image/
+/output_checkpoint/
+/replication.local.json
+/final_prompts.txt
+/output_attack
+/tla-vpqh.pem
+/config.txt
+/tmp/
+/quet
+/bitmark_lora/.venv/
+/bitmark_lora/.venv.lock
+/bitmark_lora/cache/
+/bitmark_lora/runs/
+/run_bitmark_*/
+
+/run_serum_*/
+/run_new_*/
+
+# Local model weights, environments and credentials
+/checkpoint/
+*.safetensors
+*.ckpt
+*.pth
+*.pt
+!**/carrier/*.pt
+*.pem
+*.key
+.env
+.env.*
+**/.venv/
+**/__pycache__/
+**/*.pyc
+# Downloaded images stay available locally; Git contains code and manifests.
+/new_prompt_sd14/**/images/
+/new_prompt_sd14/**/technical_smoke/
+
+# Local historical experiments and benchmark workspaces
+/structure_student12500/
+/structure_teacher_robustness/
+/output_analysis/
+/baseline_additional/
+/structure_channel_refine/
+/structure_student_rank4/
+/structure8_teacher_fixed_manipulation/
+/structure8_teacher_matched_manipulation/
+# Local-only: connection notes, credentials, HF token
+/ketnoi/
+/radioactive_students/hf_token.txt
+**/hf_token.txt
+# Internal planning spreadsheet (not research material)
+/*TLA_Quy hoach tai nguyen*.xlsx
+# Heavy data: teacher images live in the HF dataset peterparrker123/structure32-sd35-teacher
+/structure32_sd35/v35_wm_train/
+/structure32_sd35/v35_wm_test/
+/structure32_sd35/clean_test/
+/structure32_sd35/hf_upload/
+/structure32_sd35/hf_upload.log
+/radioactive_students/work/
+/data_twophase_s32/
+/hf_sd35_sd21reader/

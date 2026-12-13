@@ -1,0 +1,22 @@
+# Python and editor output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.idea/
+.vscode/
+
+# Runtime artifacts, data caches, credentials
+aqualora_sd21/work/
+aqualora_sd21/.venv/
+aqualora_sd21/venv/
+.env
+.env.*
+!.env.example
+*.log
+
+# Preserve the guide, but do not accidentally stage clone metadata.
+**/.git/
+# Unrelated historical experiment snapshots contain Windows-incompatible path lengths.
+aqualora_sd21/vendor/upstream/Malicious_quantization/**/historical/
