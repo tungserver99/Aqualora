@@ -1,1 +1,1 @@
-python aqualora_sd21/run.py "$@"
+python -m aqualora_sd21.run "$@"
