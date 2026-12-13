@@ -45,6 +45,10 @@ def build_protocol() -> dict:
         "students": {name: {"full": None, "r32": 32, "r16": 16, "r4": 4} for name in protocol.STUDENTS},
         "model_revisions": {name: {"repo": repo, "revision": revision} for name, (repo, revision) in protocol.MODELS.items()},
         "sources": protocol.SOURCES,
+        "dataset_sources": {
+            "coco_train2017": protocol.COCO_TRAIN_ARCHIVE,
+            "aqualora_ppft": protocol.AUTHOR_PPFT_DATASET,
+        },
     }
 
 

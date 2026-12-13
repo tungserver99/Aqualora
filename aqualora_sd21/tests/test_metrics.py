@@ -108,6 +108,34 @@ class StudentImageLoaderTests(unittest.TestCase):
         torch.testing.assert_close(actual, expected.unsqueeze(0), rtol=0, atol=0)
 
 
+class CocoDownloadFallbackTests(unittest.TestCase):
+    def test_official_tls_failure_uses_hash_pinned_hugging_face_mirror(self):
+        import urllib.error
+        from unittest.mock import patch
+        from aqualora_sd21 import data_assets
+        from aqualora_sd21.protocol import COCO_TRAIN_ARCHIVE
+
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "train2017.zip"
+            payload = b"small mocked mirror payload"
+
+            def fake_hf_download(**kwargs):
+                target = Path(kwargs["local_dir"]) / kwargs["filename"]
+                target.write_bytes(payload)
+                return target
+
+            with patch.object(data_assets.urllib.request, "urlopen",
+                              side_effect=urllib.error.URLError("certificate hostname mismatch")), \
+                 patch.object(data_assets, "hf_hub_download", side_effect=fake_hf_download) as hub_download, \
+                 patch.object(data_assets, "sha", return_value=COCO_TRAIN_ARCHIVE["mirror_sha256"]):
+                source = data_assets.download_coco_archive(archive)
+
+            self.assertEqual(archive.read_bytes(), payload)
+            self.assertEqual(source["source"], "huggingface_pinned_mirror")
+            self.assertEqual(source["revision"], COCO_TRAIN_ARCHIVE["mirror_revision"])
+            self.assertEqual(hub_download.call_args.kwargs["repo_id"], COCO_TRAIN_ARCHIVE["mirror_repo"])
+
+
 class LegacyLoraCompatibilityTests(unittest.TestCase):
     def test_conv_wrapper_preserves_parameters_training_state_and_forward(self):
         import torch
