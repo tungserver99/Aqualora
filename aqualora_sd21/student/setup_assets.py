@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
+import shutil
+import tempfile
+import urllib.request
+import zipfile
+from pathlib import PurePosixPath
 from pathlib import Path
 
 from common import DEPS, MODELS, WORK, write
@@ -44,20 +48,46 @@ def ensure_models() -> None:
 
 def ensure_janus_source() -> None:
     target = DEPS / "Janus"
-    if (target / "janus/models/__init__.py").exists():
-        head = subprocess.run(["git", "-C", str(target), "rev-parse", "HEAD"], check=True,
-                              capture_output=True, text=True).stdout.strip()
-        if head == JANUS_COMMIT:
+    source_marker = DEPS / "janus_source.json"
+    if source_marker.is_file():
+        source = json.loads(source_marker.read_text(encoding="utf-8"))
+        if source.get("commit") == JANUS_COMMIT and (target / "janus/models/__init__.py").is_file():
             return
-        raise RuntimeError(f"Janus source exists at {head}, expected pinned {JANUS_COMMIT}; refusing overwrite")
+        raise RuntimeError(f"Janus source marker does not match pinned commit {JANUS_COMMIT}; refusing overwrite")
+    if target.exists():
+        raise RuntimeError(f"Janus source exists without a verified pin marker at {target}; refusing overwrite")
+
     DEPS.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "clone", "https://github.com/deepseek-ai/Janus.git", str(target)], check=True)
-    subprocess.run(["git", "-C", str(target), "checkout", JANUS_COMMIT], check=True)
-    head = subprocess.run(["git", "-C", str(target), "rev-parse", "HEAD"], check=True,
-                          capture_output=True, text=True).stdout.strip()
-    if head != JANUS_COMMIT:
-        raise RuntimeError(f"Janus checkout mismatch: {head}")
-    write(DEPS / "janus_source.json", {"url": "https://github.com/deepseek-ai/Janus.git", "commit": head})
+    archive_url = f"https://codeload.github.com/deepseek-ai/Janus/zip/{JANUS_COMMIT}"
+    archive = DEPS / f"janus-{JANUS_COMMIT}.zip"
+    partial = archive.with_suffix(".zip.partial")
+    if not archive.is_file() or not zipfile.is_zipfile(archive):
+        partial.unlink(missing_ok=True)
+        request = urllib.request.Request(archive_url, headers={"User-Agent": "AquaLoRA-SD21-benchmark/1.0"})
+        print(f"Downloading Janus source at pinned commit {JANUS_COMMIT}", flush=True)
+        with urllib.request.urlopen(request, timeout=60) as response, partial.open("wb") as output:
+            shutil.copyfileobj(response, output, length=8 << 20)
+            output.flush()
+        partial.replace(archive)
+
+    with tempfile.TemporaryDirectory(prefix="janus-extract-", dir=DEPS) as temporary:
+        extract_root = Path(temporary).resolve()
+        with zipfile.ZipFile(archive) as source_zip:
+            for member in source_zip.infolist():
+                name = PurePosixPath(member.filename)
+                destination = (extract_root / Path(*name.parts)).resolve()
+                if name.is_absolute() or ".." in name.parts or not destination.is_relative_to(extract_root):
+                    raise RuntimeError(f"unsafe path in pinned Janus source archive: {member.filename}")
+            source_zip.extractall(extract_root)
+        candidates = [path for path in extract_root.iterdir()
+                      if (path / "janus" / "models" / "__init__.py").is_file()]
+        if len(candidates) != 1:
+            raise RuntimeError(f"expected one Janus source root at pinned commit {JANUS_COMMIT}; found {len(candidates)}")
+        candidates[0].replace(target)
+
+    write(source_marker, {"url": "https://github.com/deepseek-ai/Janus.git", "archive_url": archive_url,
+                          "commit": JANUS_COMMIT})
+    archive.unlink(missing_ok=True)
 
 
 def main() -> None:

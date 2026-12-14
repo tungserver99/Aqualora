@@ -130,6 +130,49 @@ class CocoDownloadTests(unittest.TestCase):
             self.assertEqual(urlopen.call_args.kwargs["timeout"], 60)
 
 
+class JanusSourceTests(unittest.TestCase):
+    def test_pinned_janus_source_installs_from_archive_without_git(self):
+        import importlib.util
+        import sys
+        import types
+        import zipfile
+        from io import BytesIO
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            deps = root / "deps"
+            common = types.ModuleType("common")
+            common.DEPS = deps
+            common.MODELS = root / "models"
+            common.WORK = root / "work"
+
+            def write(path, value):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(value), encoding="utf-8")
+
+            common.write = write
+            script = Path(__file__).parents[1] / "student" / "setup_assets.py"
+            spec = importlib.util.spec_from_file_location("aqualora_setup_assets_test", script)
+            module = importlib.util.module_from_spec(spec)
+            with patch.dict(sys.modules, {"common": common}):
+                spec.loader.exec_module(module)
+            archive = BytesIO()
+            with zipfile.ZipFile(archive, "w") as source:
+                source.writestr(f"Janus-{module.JANUS_COMMIT}/janus/models/__init__.py", "# pinned Janus source\n")
+            payload = archive.getvalue()
+
+            with patch.object(module.urllib.request, "urlopen", return_value=BytesIO(payload)) as urlopen:
+                module.ensure_janus_source()
+
+            installed = deps / "Janus" / "janus" / "models" / "__init__.py"
+            self.assertEqual(installed.read_text(encoding="utf-8"), "# pinned Janus source\n")
+            marker = json.loads((deps / "janus_source.json").read_text(encoding="utf-8"))
+            self.assertEqual(marker["commit"], module.JANUS_COMMIT)
+            request, = urlopen.call_args.args
+            self.assertIn(module.JANUS_COMMIT, request.full_url)
+
+
 class LegacyLoraCompatibilityTests(unittest.TestCase):
     def test_conv_wrapper_preserves_parameters_training_state_and_forward(self):
         import torch
