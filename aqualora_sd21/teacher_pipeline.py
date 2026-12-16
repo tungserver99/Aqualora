@@ -21,7 +21,10 @@ UPSTREAM = ROOT / "vendor" / "upstream" / "AquaLoRA"
 TRAIN = UPSTREAM / "train"
 TEACHER = WORK / "teacher"
 MODEL_DIR = WORK / "models" / "sd21_teacher"
-LEGACY_PPFT_TRAINER_SHA256 = "05dcf080ed55c18c3661a0bd442dd34afb93d3c2f296c0a1e2a49cdf536d45a1"
+LEGACY_PPFT_TRAINER_SHA256S = (
+    "05dcf080ed55c18c3661a0bd442dd34afb93d3c2f296c0a1e2a49cdf536d45a1",
+    "24d332e8808e4b4eb4b2e30d4b654c5ad2847617b3ec6a776c13058ebfcf48cf",
+)
 
 
 def sha(path: Path) -> str:
@@ -57,7 +60,11 @@ def run(cmd: list[str], cwd: Path) -> None:
 def migrate_unstarted_ppft_identity(path: Path, identity: dict, identity_hash: str) -> bool:
     """Accept the old import-only source change if PPFT never produced training artifacts."""
     old = json.loads(path.read_text(encoding="utf-8"))
-    previous = {**identity, "trainer_sha256": LEGACY_PPFT_TRAINER_SHA256}
+    old_identity = old.get("identity", {})
+    old_trainer = old_identity.get("trainer_sha256")
+    if old_trainer not in LEGACY_PPFT_TRAINER_SHA256S:
+        return False
+    previous = {**identity, "trainer_sha256": old_trainer}
     previous_hash = hashlib.sha256(json.dumps(previous, sort_keys=True).encode()).hexdigest()
     if (old.get("identity") != previous or old.get("identity_sha256") != previous_hash
             or any(item != path for item in path.parent.iterdir())):

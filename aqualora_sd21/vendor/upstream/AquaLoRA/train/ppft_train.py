@@ -59,24 +59,14 @@ from utils.lora_modules import (
 from utils.misc import get_cosine_schedule_with_warmup_lr_end
 from utils.models import SecretEncoder, SecretDecoder, MapperNet
 
-from aqualora_sd21.lora_compat import install_legacy_scale_forward, wrap_legacy_target
+from aqualora_sd21.lora_compat import install_legacy_scale_forward, wrap_legacy_target_at_path
 
 logger = get_logger(__name__)
 
 
 def wrap_legacy_lora_target(unet, key):
     """Restore Diffusers' pre-0.30 LoRA-compatible target layer behavior in 0.32+."""
-    parts = key.split(".")
-    parent = unet
-    for part in parts[:-1]:
-        parent = getattr(parent, part)
-    name = parts[-1]
-    module = getattr(parent, name)
-    wrapped = wrap_legacy_target(module, LoRACompatibleConv, LoRACompatibleLinear)
-    if wrapped is not module:
-        # Keep the exact pretrained Parameter objects and state-dict keys.
-        setattr(parent, name, wrapped)
-    return wrapped
+    return wrap_legacy_target_at_path(unet, key, LoRACompatibleConv, LoRACompatibleLinear)
 
 
 def save_native_unet_lora_state(unet, output_dir):
@@ -683,9 +673,7 @@ def main(args):
         value_dict = {k.replace(".to_out.", ".to_out.0."): v for k, v in value_dict.items()}
 
     for key in unet_keys:
-        attn_processor = unet
-        for sub_key in key.split("."):
-            attn_processor = getattr(attn_processor, sub_key)
+        attn_processor = wrap_legacy_lora_target(unet, key)
 
         # Process non-attention layers, which don't have to_{k,v,q,out_proj}_lora layers
         # or add_{k,v,q,out_proj}_proj_lora layers.
@@ -717,6 +705,7 @@ def main(args):
         else:
             raise ValueError(f"Module {key} is not a LoRACompatibleConv or LoRACompatibleLinear module.")
 
+        lora.to(device=attn_processor.weight.device)
         if args.resume_from_lora is not None:
             lora.load_state_dict({'down.weight':value_dict[key+'.down.weight'], 'up.weight':value_dict[key+'.up.weight']})
         lora_layers_list.append((attn_processor, lora))

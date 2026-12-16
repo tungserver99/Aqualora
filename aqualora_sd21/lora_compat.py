@@ -33,6 +33,20 @@ def wrap_legacy_target(module, legacy_conv_cls, legacy_linear_cls):
     return wrapped
 
 
+def wrap_legacy_target_at_path(root, key, legacy_conv_cls, legacy_linear_cls):
+    """Wrap a named UNet target in place while preserving its pretrained parameters."""
+    parts = key.split(".")
+    parent = root
+    for part in parts[:-1]:
+        parent = getattr(parent, part)
+    name = parts[-1]
+    module = getattr(parent, name)
+    wrapped = wrap_legacy_target(module, legacy_conv_cls, legacy_linear_cls)
+    if wrapped is not module:
+        setattr(parent, name, wrapped)
+    return wrapped
+
+
 def legacy_scale_for(module, fallback=1.0):
     """Read per-call AquaLoRA scale, retained on the module for checkpoint recompute."""
     return getattr(module, "_aqualora_lora_scale", fallback)

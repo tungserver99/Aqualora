@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aqualora_sd21.process_env import PROJECT_ROOT, child_environment
 from aqualora_sd21 import teacher_pipeline
-from aqualora_sd21.teacher_pipeline import LEGACY_PPFT_TRAINER_SHA256, migrate_unstarted_ppft_identity
+from aqualora_sd21.teacher_pipeline import LEGACY_PPFT_TRAINER_SHA256S, migrate_unstarted_ppft_identity
 
 
 class LaunchTests(unittest.TestCase):
@@ -20,7 +20,7 @@ class LaunchTests(unittest.TestCase):
 
     def test_only_unstarted_ppft_identity_can_migrate(self):
         identity = {"trainer_sha256": "new", "batch_size": 12, "stage1_identity_sha256": "stage1"}
-        previous = {**identity, "trainer_sha256": LEGACY_PPFT_TRAINER_SHA256}
+        previous = {**identity, "trainer_sha256": LEGACY_PPFT_TRAINER_SHA256S[-1]}
         previous_hash = hashlib.sha256(json.dumps(previous, sort_keys=True).encode()).hexdigest()
         current_hash = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         with tempfile.TemporaryDirectory() as tmp:
