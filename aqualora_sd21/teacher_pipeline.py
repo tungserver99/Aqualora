@@ -13,6 +13,7 @@ from pathlib import Path
 from aqualora_sd21.audit import atomic_json, load_and_validate_prompts
 from aqualora_sd21.data_assets import DATA, PROMPTS, WORK, prepare_all
 from aqualora_sd21.protocol import MODELS, WATERMARK_SCALE
+from aqualora_sd21.process_env import child_environment
 
 ROOT = Path(__file__).resolve().parent
 TEACHER_REPO, TEACHER_REVISION = MODELS["teacher_sd21"]
@@ -20,6 +21,7 @@ UPSTREAM = ROOT / "vendor" / "upstream" / "AquaLoRA"
 TRAIN = UPSTREAM / "train"
 TEACHER = WORK / "teacher"
 MODEL_DIR = WORK / "models" / "sd21_teacher"
+LEGACY_PPFT_TRAINER_SHA256 = "05dcf080ed55c18c3661a0bd442dd34afb93d3c2f296c0a1e2a49cdf536d45a1"
 
 
 def sha(path: Path) -> str:
@@ -49,7 +51,21 @@ def download_teacher() -> None:
 
 
 def run(cmd: list[str], cwd: Path) -> None:
-    subprocess.run(cmd, cwd=cwd, check=True, env=os.environ.copy())
+    subprocess.run(cmd, cwd=cwd, check=True, env=child_environment())
+
+
+def migrate_unstarted_ppft_identity(path: Path, identity: dict, identity_hash: str) -> bool:
+    """Accept the old import-only source change if PPFT never produced training artifacts."""
+    old = json.loads(path.read_text(encoding="utf-8"))
+    previous = {**identity, "trainer_sha256": LEGACY_PPFT_TRAINER_SHA256}
+    previous_hash = hashlib.sha256(json.dumps(previous, sort_keys=True).encode()).hexdigest()
+    if (old.get("identity") != previous or old.get("identity_sha256") != previous_hash
+            or any(item != path for item in path.parent.iterdir())):
+        return False
+    atomic_json(path, {"identity": identity, "identity_sha256": identity_hash,
+                       "previous_identity_sha256": previous_hash,
+                       "migration": "PPFT import initialization changed before training began"})
+    return True
 
 
 def train_stage1() -> None:
@@ -120,7 +136,8 @@ def train_ppft() -> None:
     identity_hash = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     identity_path = out / "protocol_identity.json"
     if identity_path.exists() and json.loads(identity_path.read_text()).get("identity_sha256") != identity_hash:
-        raise RuntimeError("PPFT output identity differs from current model/data/config; use a new work directory")
+        if not migrate_unstarted_ppft_identity(identity_path, identity, identity_hash):
+            raise RuntimeError("PPFT output identity differs from current model/data/config; use a new work directory")
     if final.is_file():
         if not summary_path.is_file():
             raise RuntimeError("PPFT output exists without matching protocol identity and step summary")
@@ -135,12 +152,14 @@ def train_ppft() -> None:
             summary[artifact.name + "_sha256"] = sha(artifact)
         atomic_json(summary_path, summary)
         return
-    atomic_json(identity_path, {"identity": identity, "identity_sha256": identity_hash})
+    if not identity_path.exists():
+        atomic_json(identity_path, {"identity": identity, "identity_sha256": identity_hash})
     os.environ["AQUALORA_RUN_IDENTITY"] = identity_hash
     if final.is_file() and not summary_path.is_file():
         raise RuntimeError("PPFT output exists without a verified step summary; refusing to assume it is complete")
     train_dir = Path(ppft_manifest["image_dir"])
-    run([python_for(), "-m", "accelerate.commands.launch", "--mixed_precision=fp16",
+    run([python_for(), "-m", "accelerate.commands.launch", "--config_file", str(ROOT / "accelerate_single.yaml"),
+         "--num_processes=1", "--gpu_ids=all", "--mixed_precision=fp16",
          str(TRAIN / "ppft_train.py"), "--pretrained_model_name_or_path", str(MODEL_DIR),
          "--revision", TEACHER_REVISION, "--train_data_dir", str(train_dir), "--caption_column", "text",
          "--resolution=512", "--dataloader_num_workers=0", "--train_batch_size=12", "--num_train_epochs=30",

@@ -21,6 +21,7 @@ from aqualora_sd21.audit import atomic_json, load_and_validate_prompts
 from aqualora_sd21.metrics import threshold_for_fpr
 from aqualora_sd21.aggregate import assemble
 from aqualora_sd21.environment import ensure_runtimes
+from aqualora_sd21.process_env import child_environment
 
 
 ROOT = Path(__file__).resolve().parent
@@ -87,7 +88,7 @@ def run_preflight(work: Path) -> dict:
 def command(python: Path | str, args: list[str], stage: str, work: Path, cwd: Path = REPO) -> None:
     logs = work / "logs"; logs.mkdir(parents=True, exist_ok=True)
     log = logs / f"{stage}.log"
-    env = os.environ.copy()
+    env = child_environment()
     env["AQUALORA_WORK"] = str(work.resolve())
     env["PYTHONUNBUFFERED"] = "1"
     env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -115,7 +116,8 @@ def command(python: Path | str, args: list[str], stage: str, work: Path, cwd: Pa
 
 def cuda_info(python: Path) -> dict:
     code = "import json,torch; print(json.dumps({'version':torch.__version__,'cuda':torch.cuda.is_available(),'count':torch.cuda.device_count(),'devices':[torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]}))"
-    output = subprocess.run([str(python), "-c", code], check=True, capture_output=True, text=True)
+    output = subprocess.run([str(python), "-c", code], check=True, capture_output=True, text=True,
+                            env=child_environment())
     return json.loads(output.stdout.strip().splitlines()[-1])
 
 

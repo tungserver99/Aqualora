@@ -1,7 +1,11 @@
 # Modified from Huggingface's diffusers repo
 
 import sys
-sys.path.append("../")
+from pathlib import Path
+
+# Resolve both roots before importing upstream utils, regardless of the launch directory.
+sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import argparse
 import copy
 import random
@@ -11,7 +15,6 @@ import math
 import os
 import shutil
 import json
-from pathlib import Path
 from typing import Dict
 from tqdm.auto import tqdm
 from PIL import Image
@@ -56,7 +59,6 @@ from utils.lora_modules import (
 from utils.misc import get_cosine_schedule_with_warmup_lr_end
 from utils.models import SecretEncoder, SecretDecoder, MapperNet
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
 from aqualora_sd21.lora_compat import install_legacy_scale_forward, wrap_legacy_target
 
 logger = get_logger(__name__)
