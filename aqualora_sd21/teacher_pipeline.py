@@ -70,10 +70,12 @@ def migrate_uncheckpointed_ppft_identity(path: Path, identity: dict, identity_ha
     def allowed_artifact(item):
         if item == path:
             return True
-        if old_trainer != LEGACY_PPFT_TRAINER_SHA256S[-1] or item.name != "logs" or not item.is_dir() or item.is_symlink():
+        if item.name != "logs" or not item.is_dir() or item.is_symlink():
             return False
-        return all(not child.is_symlink() and (child.is_dir() or child.name.startswith("events.out.tfevents."))
-                   for child in item.rglob("*"))
+        # Accelerate's TensorBoardTracker writes both event files and hparams.yml.
+        return all(not child.is_symlink() and (
+            child.is_dir() or child.name.startswith("events.out.tfevents.") or child.name == "hparams.yml"
+        ) for child in item.rglob("*"))
 
     if (old.get("identity") != previous or old.get("identity_sha256") != previous_hash
             or not all(allowed_artifact(item) for item in path.parent.iterdir())):
@@ -82,6 +84,29 @@ def migrate_uncheckpointed_ppft_identity(path: Path, identity: dict, identity_ha
                        "previous_identity_sha256": previous_hash,
                        "migration": "PPFT compatibility change with no saved training checkpoint"})
     return True
+
+
+def describe_ppft_identity_mismatch(path: Path, identity: dict) -> str:
+    """Report differences without modifying existing training artifacts."""
+    old = json.loads(path.read_text(encoding="utf-8"))
+    previous = old.get("identity", {})
+    differences = [f"{key}: {previous.get(key)!r} -> {identity.get(key)!r}"
+                   for key in sorted(previous.keys() | identity.keys())
+                   if previous.get(key) != identity.get(key)]
+    artifacts = []
+    for item in path.parent.iterdir():
+        if item == path:
+            continue
+        if item.name == "logs" and item.is_dir() and not item.is_symlink():
+            artifacts.extend(str(child.relative_to(path.parent)) for child in item.rglob("*")
+                             if child.is_symlink() or (not child.is_dir() and
+                             not child.name.startswith("events.out.tfevents.") and child.name != "hparams.yml"))
+        else:
+            artifacts.append(item.name)
+    return (f"previous trainer={previous.get('trainer_sha256')}; "
+            f"known legacy trainer={previous.get('trainer_sha256') in LEGACY_PPFT_TRAINER_SHA256S}; "
+            f"changed fields={differences}; other artifacts={artifacts[:20]}; "
+            f"stored identity hash={old.get('identity_sha256')}")
 
 
 def train_stage1() -> None:
@@ -153,7 +178,8 @@ def train_ppft() -> None:
     identity_path = out / "protocol_identity.json"
     if identity_path.exists() and json.loads(identity_path.read_text()).get("identity_sha256") != identity_hash:
         if not migrate_uncheckpointed_ppft_identity(identity_path, identity, identity_hash):
-            raise RuntimeError("PPFT output identity differs from current model/data/config; use a new work directory")
+            raise RuntimeError("PPFT output identity differs from current model/data/config; "
+                               + describe_ppft_identity_mismatch(identity_path, identity))
     if final.is_file():
         if not summary_path.is_file():
             raise RuntimeError("PPFT output exists without matching protocol identity and step summary")

@@ -35,6 +35,13 @@ class LaunchTests(unittest.TestCase):
             logs = path.parent / "logs" / "run"
             logs.mkdir(parents=True)
             (logs / "events.out.tfevents.test").write_text("log", encoding="utf-8")
+            (logs / "hparams.yml").write_text("batch_size: 12", encoding="utf-8")
+            unexpected = logs / "model.pt"
+            unexpected.write_text("weights", encoding="utf-8")
+            self.assertFalse(migrate_uncheckpointed_ppft_identity(path, identity, current_hash))
+            unexpected.unlink()
+            changed = {**identity, "batch_size": 13}
+            self.assertFalse(migrate_uncheckpointed_ppft_identity(path, changed, current_hash))
             self.assertTrue(migrate_uncheckpointed_ppft_identity(path, identity, current_hash))
             migrated = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(migrated["identity"], identity)
