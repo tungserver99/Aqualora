@@ -22,23 +22,22 @@ def create_watermark_lora(train_folder, scale, msg_bits=48, hidinfo=None, save=T
 
     c_lora_state_dict = dict()
     for key in lora_state_dict:
-        if 'unet' in key:
-            if 'attn' in key or 'ff' in key:
-                if 'up.weight' in key:
-                    c_lora_state_dict[key] = lora_state_dict[key]
-                elif 'down.weight' in key:
-                    mid = torch.diag_embed(mapped_loradiag)[0]
-                    c_lora_state_dict[key] = mid @ lora_state_dict[key] * scale
-            if 'proj_in' in key or 'proj_out' in key:
-                if 'up.weight' in key:
-                    c_lora_state_dict[key] = lora_state_dict[key]
-                elif 'down.weight' in key:
-                    mid = mapped_loradiag[0]
-                    c_lora_state_dict[key] = lora_state_dict[key] * mid[:, None, None, None] * scale
-        elif 'text_encoder' in key:
+        if key.startswith('text_encoder.'):
             pass
-        else:
+            continue
+        if not key.startswith('unet.'):
             raise ValueError(f"key {key} not found")
+        weight = lora_state_dict[key]
+        if key.endswith('up.weight'):
+            c_lora_state_dict[key] = weight
+        elif key.endswith('down.weight'):
+            # SD2.1 uses linear projections, while other UNets can use convolutions.
+            if weight.ndim not in (2, 4) or weight.shape[0] != mapped_loradiag.shape[-1]:
+                raise ValueError(f"invalid LoRA down weight shape for {key}: {tuple(weight.shape)}")
+            per_rank = mapped_loradiag[0].reshape((-1,) + (1,) * (weight.ndim - 1))
+            c_lora_state_dict[key] = weight * per_rank * scale
+        else:
+            raise ValueError(f"unexpected LoRA parameter {key}")
 
     hidinfo = ''.join(map(str, hidinfo.tolist()[0]))
 

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aqualora_sd21.process_env import PROJECT_ROOT, child_environment
 from aqualora_sd21 import teacher_pipeline
-from aqualora_sd21.teacher_pipeline import LEGACY_PPFT_TRAINER_SHA256S, migrate_unstarted_ppft_identity
+from aqualora_sd21.teacher_pipeline import LEGACY_PPFT_TRAINER_SHA256S, migrate_uncheckpointed_ppft_identity
 
 
 class LaunchTests(unittest.TestCase):
@@ -18,7 +18,7 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "3")
         self.assertEqual(env["PYTHONPATH"], str(PROJECT_ROOT) + os.pathsep + "existing")
 
-    def test_only_unstarted_ppft_identity_can_migrate(self):
+    def test_only_uncheckpointed_ppft_identity_can_migrate(self):
         identity = {"trainer_sha256": "new", "batch_size": 12, "stage1_identity_sha256": "stage1"}
         previous = {**identity, "trainer_sha256": LEGACY_PPFT_TRAINER_SHA256S[-1]}
         previous_hash = hashlib.sha256(json.dumps(previous, sort_keys=True).encode()).hexdigest()
@@ -29,10 +29,13 @@ class LaunchTests(unittest.TestCase):
             path.write_text(original, encoding="utf-8")
             checkpoint = path.parent / "checkpoint-1000"
             checkpoint.mkdir()
-            self.assertFalse(migrate_unstarted_ppft_identity(path, identity, current_hash))
+            self.assertFalse(migrate_uncheckpointed_ppft_identity(path, identity, current_hash))
             self.assertEqual(path.read_text(encoding="utf-8"), original)
             checkpoint.rmdir()
-            self.assertTrue(migrate_unstarted_ppft_identity(path, identity, current_hash))
+            logs = path.parent / "logs" / "run"
+            logs.mkdir(parents=True)
+            (logs / "events.out.tfevents.test").write_text("log", encoding="utf-8")
+            self.assertTrue(migrate_uncheckpointed_ppft_identity(path, identity, current_hash))
             migrated = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(migrated["identity"], identity)
             self.assertEqual(migrated["previous_identity_sha256"], previous_hash)

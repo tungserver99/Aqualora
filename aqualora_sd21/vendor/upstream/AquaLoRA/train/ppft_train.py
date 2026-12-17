@@ -59,7 +59,8 @@ from utils.lora_modules import (
 from utils.misc import get_cosine_schedule_with_warmup_lr_end
 from utils.models import SecretEncoder, SecretDecoder, MapperNet
 
-from aqualora_sd21.lora_compat import install_legacy_scale_forward, wrap_legacy_target_at_path
+from aqualora_sd21.lora_compat import (install_legacy_scale_forward, watermark_pipeline_kwargs,
+                                      wrap_legacy_target_at_path)
 
 logger = get_logger(__name__)
 
@@ -1210,7 +1211,7 @@ def main(args):
                     # run inference
                     generator = torch.Generator(device=accelerator.device).manual_seed(args.seed) if args.seed else None
                     mapped_loradiag = mapper(eval_secret_vector_).to(dtype=weight_dtype)
-                    pipeline_args = {"prompt": args.validation_prompt, "cross_attention_kwargs":{"scale": mapped_loradiag}}
+                    pipeline_args = {"prompt": args.validation_prompt, **watermark_pipeline_kwargs(mapped_loradiag)}
 
                     if args.validation_images is None:
                         images = []

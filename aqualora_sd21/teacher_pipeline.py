@@ -24,6 +24,7 @@ MODEL_DIR = WORK / "models" / "sd21_teacher"
 LEGACY_PPFT_TRAINER_SHA256S = (
     "05dcf080ed55c18c3661a0bd442dd34afb93d3c2f296c0a1e2a49cdf536d45a1",
     "24d332e8808e4b4eb4b2e30d4b654c5ad2847617b3ec6a776c13058ebfcf48cf",
+    "e56835a50d97e00bf8d32c095eebacd58fcb7b94e404ad2cabb2f13b814715f5",
 )
 
 
@@ -57,8 +58,8 @@ def run(cmd: list[str], cwd: Path) -> None:
     subprocess.run(cmd, cwd=cwd, check=True, env=child_environment())
 
 
-def migrate_unstarted_ppft_identity(path: Path, identity: dict, identity_hash: str) -> bool:
-    """Accept the old import-only source change if PPFT never produced training artifacts."""
+def migrate_uncheckpointed_ppft_identity(path: Path, identity: dict, identity_hash: str) -> bool:
+    """Migrate known compatibility changes only when no PPFT checkpoint exists."""
     old = json.loads(path.read_text(encoding="utf-8"))
     old_identity = old.get("identity", {})
     old_trainer = old_identity.get("trainer_sha256")
@@ -66,12 +67,20 @@ def migrate_unstarted_ppft_identity(path: Path, identity: dict, identity_hash: s
         return False
     previous = {**identity, "trainer_sha256": old_trainer}
     previous_hash = hashlib.sha256(json.dumps(previous, sort_keys=True).encode()).hexdigest()
+    def allowed_artifact(item):
+        if item == path:
+            return True
+        if old_trainer != LEGACY_PPFT_TRAINER_SHA256S[-1] or item.name != "logs" or not item.is_dir() or item.is_symlink():
+            return False
+        return all(not child.is_symlink() and (child.is_dir() or child.name.startswith("events.out.tfevents."))
+                   for child in item.rglob("*"))
+
     if (old.get("identity") != previous or old.get("identity_sha256") != previous_hash
-            or any(item != path for item in path.parent.iterdir())):
+            or not all(allowed_artifact(item) for item in path.parent.iterdir())):
         return False
     atomic_json(path, {"identity": identity, "identity_sha256": identity_hash,
                        "previous_identity_sha256": previous_hash,
-                       "migration": "PPFT import initialization changed before training began"})
+                       "migration": "PPFT compatibility change with no saved training checkpoint"})
     return True
 
 
@@ -143,7 +152,7 @@ def train_ppft() -> None:
     identity_hash = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     identity_path = out / "protocol_identity.json"
     if identity_path.exists() and json.loads(identity_path.read_text()).get("identity_sha256") != identity_hash:
-        if not migrate_unstarted_ppft_identity(identity_path, identity, identity_hash):
+        if not migrate_uncheckpointed_ppft_identity(identity_path, identity, identity_hash):
             raise RuntimeError("PPFT output identity differs from current model/data/config; use a new work directory")
     if final.is_file():
         if not summary_path.is_file():

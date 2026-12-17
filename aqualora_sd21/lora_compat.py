@@ -52,6 +52,18 @@ def legacy_scale_for(module, fallback=1.0):
     return getattr(module, "_aqualora_lora_scale", fallback)
 
 
+def watermark_pipeline_kwargs(scale, num_images_per_prompt=1, classifier_free_guidance=True):
+    """Pass per-image watermark scales to the UNet without scaling the text encoder."""
+    if not isinstance(scale, torch.Tensor) or scale.ndim != 2:
+        raise ValueError("watermark scale must have shape [batch, rank]")
+    if num_images_per_prompt < 1:
+        raise ValueError("num_images_per_prompt must be positive")
+    scale = scale.repeat_interleave(num_images_per_prompt, dim=0)
+    if classifier_free_guidance:
+        scale = torch.cat((scale, scale), dim=0)
+    return {"cross_attention_kwargs": {"aqualora_scale": scale}}
+
+
 def install_legacy_scale_forward(unet):
     """Keep vector watermark scales out of Diffusers' scalar/PEFT scale handling.
 
@@ -98,7 +110,12 @@ def install_legacy_scale_forward(unet):
         scale = 1.0
         if isinstance(cross_kwargs, dict):
             cross_kwargs = dict(cross_kwargs)
-            scale = cross_kwargs.pop("scale", 1.0)
+            if "aqualora_scale" in cross_kwargs:
+                if "scale" in cross_kwargs:
+                    raise ValueError("pass either aqualora_scale or scale, not both")
+                scale = cross_kwargs.pop("aqualora_scale")
+            else:
+                scale = cross_kwargs.pop("scale", 1.0)
             kwargs["cross_attention_kwargs"] = cross_kwargs or None
         self._aqualora_active_scale = scale
         for layer in legacy_layers:

@@ -10,6 +10,151 @@ from pathlib import Path
 
 @unittest.skipUnless(importlib.util.find_spec("diffusers"), "Diffusers is not installed")
 class DiffusersCompatibilityTests(unittest.TestCase):
+    def test_fixed_key_materialization_and_fusion_for_linear_projections(self):
+        import sys
+        import tempfile
+        from unittest.mock import patch
+
+        import torch
+        from diffusers import AutoencoderKL, DDIMScheduler, StableDiffusionPipeline, UNet2DConditionModel
+        from safetensors.torch import load_file
+
+        upstream = Path(__file__).parents[1] / "vendor" / "upstream" / "AquaLoRA"
+
+        class TestMapper(torch.nn.Module):
+            def __init__(self, input_size, output_size):
+                super().__init__()
+                self.values = torch.nn.Parameter(torch.linspace(0.5, 1.5, output_size))
+
+            def forward(self, bits):
+                return self.values.unsqueeze(0).expand(bits.shape[0], -1)
+
+        utils = types.ModuleType("utils")
+        models = types.ModuleType("utils.models")
+        models.MapperNet = TestMapper
+        spec = importlib.util.spec_from_file_location("aqualora_create_wm_test", upstream / "scripts" / "create_wm_lora.py")
+        materialize = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"utils": utils, "utils.models": models}):
+            spec.loader.exec_module(materialize)
+        threads = torch.get_num_threads()
+        try:
+            torch.set_num_threads(2)
+            torch.manual_seed(5)
+            unet = UNet2DConditionModel(
+                sample_size=8, block_out_channels=(8, 16), norm_num_groups=4, layers_per_block=1,
+                down_block_types=("CrossAttnDownBlock2D", "DownBlock2D"),
+                up_block_types=("UpBlock2D", "CrossAttnUpBlock2D"), cross_attention_dim=16,
+                attention_head_dim=2, use_linear_projection=True)
+            vae = AutoencoderKL(block_out_channels=(8,), norm_num_groups=4, latent_channels=4,
+                                down_block_types=("DownEncoderBlock2D",), up_block_types=("UpDecoderBlock2D",))
+            pipe = StableDiffusionPipeline(vae=vae, text_encoder=None, tokenizer=None, unet=unet,
+                                           scheduler=DDIMScheduler(num_train_timesteps=10), safety_checker=None,
+                                           feature_extractor=None, requires_safety_checker=False)
+            targets = {
+                "down_blocks.0.attentions.0.proj_in": "down_blocks.0.attentions.0.proj_in.lora",
+                "down_blocks.0.attentions.0.transformer_blocks.0.attn1.to_q":
+                    "down_blocks.0.attentions.0.transformer_blocks.0.attn1.processor.to_q_lora",
+                "down_blocks.0.attentions.0.transformer_blocks.0.ff.net.0.proj":
+                    "down_blocks.0.attentions.0.transformer_blocks.0.ff.net.0.proj.lora",
+            }
+            raw = {}
+            for target, exported in targets.items():
+                layer = unet.get_submodule(target)
+                raw["unet." + exported + ".down.weight"] = torch.randn(320, layer.in_features) * 0.01
+                raw["unet." + exported + ".up.weight"] = torch.randn(layer.out_features, 320) * 0.01
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                from safetensors.torch import save_file
+                save_file(raw, str(folder / "pytorch_lora_weights.safetensors"))
+                torch.save(TestMapper(48, 320).state_dict(), folder / "mapper.pt")
+                key, scaled = materialize.create_watermark_lora(str(folder), 1.05, 48, "0" * 48)
+                saved = load_file(str(folder / key / "pytorch_lora_weights.safetensors"))
+                for name, weight in raw.items():
+                    expected = weight * torch.linspace(0.5, 1.5, 320)[:, None] * 1.05 if name.endswith("down.weight") else weight
+                    torch.testing.assert_close(saved[name], expected)
+                    torch.testing.assert_close(scaled[name], expected)
+                sample, context = torch.randn(1, 4, 8, 8), torch.randn(1, 4, 16)
+                with torch.no_grad():
+                    baseline = unet(sample, 1, encoder_hidden_states=context).sample
+                pipe.load_lora_weights(str(folder / key), adapter_name="watermark")
+                for target in targets:
+                    self.assertIn("watermark", unet.get_submodule(target).lora_A)
+                with torch.no_grad():
+                    active = unet(sample, 1, encoder_hidden_states=context).sample
+                    self.assertGreater(float((active - baseline).abs().max()), 1e-6)
+                    pipe.fuse_lora(safe_fusing=True)
+                    fused = unet(sample, 1, encoder_hidden_states=context).sample
+                torch.testing.assert_close(active, fused, rtol=1e-4, atol=1e-5)
+        finally:
+            torch.set_num_threads(threads)
+
+    def test_watermarked_pipeline_generation_with_cfg(self):
+        import numpy as np
+        import torch
+        from diffusers import AutoencoderKL, DDIMScheduler, StableDiffusionPipeline, UNet2DConditionModel
+        from diffusers.models.lora import LoRACompatibleConv, LoRACompatibleLinear, LoRAConv2dLayer
+        from diffusers.utils import USE_PEFT_BACKEND
+        from tokenizers import Tokenizer
+        from tokenizers.models import WordLevel
+        from transformers import CLIPTextConfig, CLIPTextModel, PreTrainedTokenizerFast
+        from aqualora_sd21.lora_compat import (install_legacy_scale_forward, watermark_pipeline_kwargs,
+                                              wrap_legacy_target_at_path)
+
+        upstream = Path(__file__).parents[1] / "vendor" / "upstream" / "AquaLoRA"
+        spec = importlib.util.spec_from_file_location("aqualora_upstream_lora", upstream / "utils" / "lora_modules.py")
+        forwards = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(forwards)
+        threads = torch.get_num_threads()
+        try:
+            torch.set_num_threads(2)
+            torch.manual_seed(3)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                unet = UNet2DConditionModel(
+                    sample_size=8, block_out_channels=(8, 16), norm_num_groups=4, layers_per_block=1,
+                    down_block_types=("CrossAttnDownBlock2D", "DownBlock2D"),
+                    up_block_types=("UpBlock2D", "CrossAttnUpBlock2D"), cross_attention_dim=16,
+                    attention_head_dim=2)
+                target = wrap_legacy_target_at_path(unet, "down_blocks.0.attentions.0.proj_in",
+                                                    LoRACompatibleConv, LoRACompatibleLinear)
+                layer = LoRAConv2dLayer(target.in_channels, target.out_channels, rank=2,
+                                       kernel_size=target.kernel_size, stride=target.stride, padding=target.padding)
+                torch.nn.init.normal_(layer.up.weight, std=0.1)
+                target.set_lora_layer(layer)
+                target.forward = types.MethodType(forwards.CustomLoRACompatibleConvforward, target)
+                layer.forward = types.MethodType(forwards.CustomLoRAConv2dLayerforward, layer)
+                install_legacy_scale_forward(unet)
+                vae = AutoencoderKL(block_out_channels=(8,), norm_num_groups=4, latent_channels=4,
+                                    down_block_types=("DownEncoderBlock2D",), up_block_types=("UpDecoderBlock2D",),
+                                    sample_size=8)
+                tokenizer = PreTrainedTokenizerFast(
+                    tokenizer_object=Tokenizer(WordLevel({"[PAD]": 0, "[UNK]": 1, "red": 2, "blue": 3},
+                                                         unk_token="[UNK]")),
+                    unk_token="[UNK]", pad_token="[PAD]", model_max_length=8)
+                text_encoder = CLIPTextModel(CLIPTextConfig(vocab_size=4, hidden_size=16, intermediate_size=32,
+                                                            num_hidden_layers=1, num_attention_heads=4,
+                                                            max_position_embeddings=8))
+                pipe = StableDiffusionPipeline(vae=vae, text_encoder=text_encoder, tokenizer=tokenizer, unet=unet,
+                                               scheduler=DDIMScheduler(num_train_timesteps=10), safety_checker=None,
+                                               feature_extractor=None, requires_safety_checker=False)
+                pipe.set_progress_bar_config(disable=True)
+                scale = torch.tensor([[1.0, 0.0], [0.0, 1.0]])
+                expanded = watermark_pipeline_kwargs(scale, num_images_per_prompt=2)["cross_attention_kwargs"]["aqualora_scale"]
+                torch.testing.assert_close(expanded, scale.repeat_interleave(2, dim=0).repeat(2, 1))
+                kwargs = dict(prompt=["red", "blue"], height=8, width=8, num_inference_steps=2,
+                              guidance_scale=7.5, output_type="np")
+                if USE_PEFT_BACKEND:
+                    with self.assertRaisesRegex(RuntimeError, "Boolean value of Tensor"):
+                        pipe(**kwargs, cross_attention_kwargs={"scale": scale})
+                active = pipe(**kwargs, **watermark_pipeline_kwargs(scale),
+                              generator=torch.Generator().manual_seed(4)).images
+                clean = pipe(**kwargs, **watermark_pipeline_kwargs(torch.zeros_like(scale)),
+                             generator=torch.Generator().manual_seed(4)).images
+                self.assertTrue(np.isfinite(active).all())
+                self.assertGreater(float(np.max(np.abs(active - clean))), 1e-6)
+        finally:
+            torch.set_num_threads(threads)
+
     def test_official_targets_and_mapper_gradient(self):
         import torch
         from diffusers import UNet2DConditionModel
