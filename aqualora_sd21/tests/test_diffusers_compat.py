@@ -10,6 +10,68 @@ from pathlib import Path
 
 @unittest.skipUnless(importlib.util.find_spec("diffusers"), "Diffusers is not installed")
 class DiffusersCompatibilityTests(unittest.TestCase):
+    def test_merge_teacher_verification_rejects_wrong_fusion(self):
+        import torch
+        from aqualora_sd21.merge_teacher import verify_fusion
+
+        clean = torch.zeros(10)
+        active = torch.ones(10)
+        fused = active + 5e-5
+        result = verify_fusion(clean, active, fused)
+        self.assertLess(result["equivalence_relative_rms_error"], 0.01)
+        for invalid in (clean, active + 0.01, torch.full_like(active, float("nan"))):
+            with self.assertRaises(RuntimeError):
+                verify_fusion(clean, active, invalid)
+        with self.assertRaises(RuntimeError):
+            verify_fusion(clean, clean, clean)
+
+    def test_merge_teacher_saves_standalone_pipeline(self):
+        import tempfile
+        import torch
+        from diffusers import AutoencoderKL, DDIMScheduler, StableDiffusionPipeline, UNet2DConditionModel
+        from diffusers.utils import convert_state_dict_to_diffusers
+        from peft import LoraConfig, get_peft_model_state_dict
+        from tokenizers import Tokenizer
+        from tokenizers.models import WordLevel
+        from transformers import CLIPTextConfig, CLIPTextModel, PreTrainedTokenizerFast
+        from aqualora_sd21.merge_teacher import merge
+
+        threads = torch.get_num_threads()
+        try:
+            torch.set_num_threads(2)
+            torch.manual_seed(7)
+            unet = UNet2DConditionModel(
+                sample_size=8, block_out_channels=(8, 16), norm_num_groups=4, layers_per_block=1,
+                down_block_types=("CrossAttnDownBlock2D", "DownBlock2D"),
+                up_block_types=("UpBlock2D", "CrossAttnUpBlock2D"), cross_attention_dim=16,
+                attention_head_dim=2)
+            vae = AutoencoderKL(block_out_channels=(8,), norm_num_groups=4, latent_channels=4,
+                                down_block_types=("DownEncoderBlock2D",), up_block_types=("UpDecoderBlock2D",))
+            tokenizer = PreTrainedTokenizerFast(
+                tokenizer_object=Tokenizer(WordLevel({"[PAD]": 0, "[UNK]": 1}, unk_token="[UNK]")),
+                unk_token="[UNK]", pad_token="[PAD]", model_max_length=8)
+            encoder = CLIPTextModel(CLIPTextConfig(vocab_size=2, hidden_size=16, intermediate_size=32,
+                num_hidden_layers=1, num_attention_heads=4, max_position_embeddings=8))
+            pipe = StableDiffusionPipeline(vae=vae, text_encoder=encoder, tokenizer=tokenizer, unet=unet,
+                scheduler=DDIMScheduler(num_train_timesteps=1000), safety_checker=None,
+                feature_extractor=None, requires_safety_checker=False)
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                pipe.save_pretrained(root / "base")
+                unet.add_adapter(LoraConfig(r=2, lora_alpha=2, target_modules=["to_q"]))
+                for name, param in unet.named_parameters():
+                    if "lora_B" in name:
+                        torch.nn.init.normal_(param, std=0.1)
+                state = convert_state_dict_to_diffusers(get_peft_model_state_dict(unet))
+                StableDiffusionPipeline.save_lora_weights(root / "lora", unet_lora_layers=state)
+                manifest = merge(root / "base", root / "lora", root / "merged", device="cpu")
+                self.assertEqual(manifest["status"], "verified")
+                restored = StableDiffusionPipeline.from_pretrained(root / "merged", local_files_only=True,
+                                                                    safety_checker=None)
+                self.assertFalse(any("lora_" in name for name, _ in restored.unet.named_parameters()))
+        finally:
+            torch.set_num_threads(threads)
+
     def test_fixed_key_materialization_and_fusion_for_linear_projections(self):
         import sys
         import tempfile

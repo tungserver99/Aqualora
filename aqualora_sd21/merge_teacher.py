@@ -21,6 +21,25 @@ def digest(path: Path) -> str:
     return h.hexdigest()
 
 
+def verify_fusion(clean: torch.Tensor, active: torch.Tensor, fused: torch.Tensor) -> dict:
+    """Check FP32 fusion against both absolute error and the watermark signal."""
+    if not all(torch.isfinite(t).all().item() for t in (clean, active, fused)):
+        raise RuntimeError("non-finite UNet output during AquaLoRA fusion verification")
+    signal = active.float() - clean.float()
+    error = active.float() - fused.float()
+    signal_rms = float(signal.square().mean().sqrt().item())
+    max_error = float(error.abs().max().item())
+    rms_error = float(error.square().mean().sqrt().item())
+    relative_error = rms_error / signal_rms if signal_rms > 0 else float("inf")
+    if max_error > 1e-3 or rms_error > 1e-4 or relative_error > 0.01:
+        raise RuntimeError(
+            f"fused AquaLoRA UNet fails output equivalence (max={max_error:.6g}, "
+            f"rms={rms_error:.6g}, watermark_rms={signal_rms:.6g}, relative={relative_error:.6g})"
+        )
+    return {"equivalence_max_abs_error": max_error, "equivalence_rms_error": rms_error,
+            "watermark_rms": signal_rms, "equivalence_relative_rms_error": relative_error}
+
+
 def merge(base: Path, lora: Path, output: Path, device: str = "cuda") -> dict:
     weight_file = lora / "pytorch_lora_weights.safetensors"
     if not weight_file.is_file():
@@ -36,25 +55,31 @@ def merge(base: Path, lora: Path, output: Path, device: str = "cuda") -> dict:
     generator = torch.Generator(device=device).manual_seed(91731)
     sample = torch.randn((1, 4, 64, 64), generator=generator, device=device, dtype=torch.float32)
     timestep = torch.tensor([321], device=device, dtype=torch.long)
-    with torch.inference_mode():
-        clean = pipe.unet(sample, timestep, encoder_hidden_states=prompt_embeds,
-                          cross_attention_kwargs={"scale": 0.0}).sample.float()
-        active = pipe.unet(sample, timestep, encoder_hidden_states=prompt_embeds,
-                           cross_attention_kwargs={"scale": 1.0}).sample.float()
-    if not torch.isfinite(active).all() or torch.equal(clean, active):
-        raise RuntimeError("key-specific LoRA did not make a finite, nonzero UNet output change")
-    pipe.fuse_lora(lora_scale=1.0, safe_fusing=True)
-    with torch.inference_mode():
-        fused = pipe.unet(sample, timestep, encoder_hidden_states=prompt_embeds).sample.float()
-    delta = active - fused
-    max_error = float(delta.abs().max().item())
-    rms_error = float(delta.square().mean().sqrt().item())
-    if not torch.isfinite(fused).all() or max_error > 2e-4:
-        raise RuntimeError(f"fused AquaLoRA UNet fails output equivalence (max={max_error:.6g}, rms={rms_error:.6g})")
+    # Separate adapter matmuls and fused weights accumulate FP32 rounding differently.
+    # Disable reduced-precision CUDA matmuls during the comparison.
+    matmul_tf32 = torch.backends.cuda.matmul.allow_tf32
+    cudnn_tf32 = torch.backends.cudnn.allow_tf32
+    try:
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
+        with torch.inference_mode():
+            clean = pipe.unet(sample, timestep, encoder_hidden_states=prompt_embeds,
+                              cross_attention_kwargs={"scale": 0.0}).sample.float()
+            active = pipe.unet(sample, timestep, encoder_hidden_states=prompt_embeds,
+                               cross_attention_kwargs={"scale": 1.0}).sample.float()
+            pipe.fuse_lora(lora_scale=1.0, safe_fusing=True)
+            # Save a standalone pipeline with the fused weights.
+            pipe.unload_lora_weights()
+            fused = pipe.unet(sample, timestep, encoder_hidden_states=prompt_embeds).sample.float()
+        verification = verify_fusion(clean, active, fused)
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = matmul_tf32
+        torch.backends.cudnn.allow_tf32 = cudnn_tf32
     pipe.save_pretrained(str(output), safe_serialization=True)
     manifest = {"status": "verified", "base_model": str(base), "lora_sha256": digest(weight_file),
-                "key_scale": 1.05, "fuse_coefficient": 1.0, "equivalence_max_abs_error": max_error,
-                "equivalence_rms_error": rms_error, "equivalence_dtype": "float32",
+                "key_scale": 1.05, "fuse_coefficient": 1.0, **verification, "equivalence_dtype": "float32",
+                "equivalence_max_abs_limit": 1e-3, "equivalence_rms_limit": 1e-4,
+                "equivalence_relative_rms_limit": 0.01, "tf32_during_verification": False,
                 "sample_seed": 91731, "prompt": "a studio photograph of a blue ceramic cup",
                 "timesteps": 321}
     atomic_json(output / ".aqualora_merge.json", manifest)
