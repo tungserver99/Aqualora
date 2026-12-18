@@ -58,6 +58,27 @@ class DiffusersCompatibilityTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 pipe.save_pretrained(root / "base")
+                # Reproduce an SD1.4 snapshot whose optional feature extractor was not downloaded.
+                import sys
+                from unittest.mock import patch
+                index = root / "base" / "model_index.json"
+                original_index = index.read_text(encoding="utf-8")
+                config = json.loads(original_index)
+                config["feature_extractor"] = ["transformers", "CLIPImageProcessor"]
+                config["safety_checker"] = ["stable_diffusion", "StableDiffusionSafetyChecker"]
+                index.write_text(json.dumps(config), encoding="utf-8")
+                student_dir = Path(__file__).parents[1] / "student"
+                spec = importlib.util.spec_from_file_location("student_diffusion_test", student_dir / "diffusion_student.py")
+                student_module = importlib.util.module_from_spec(spec)
+                try:
+                    with patch.object(sys, "path", [str(student_dir), *sys.path]), patch.dict(sys.modules):
+                        spec.loader.exec_module(student_module)
+                        with patch.object(student_module, "path", return_value=str(root / "base")):
+                            student_pipe = student_module.pipe_for("sd14", device="cpu")
+                        self.assertIsNone(student_pipe.feature_extractor)
+                        self.assertIsNone(student_pipe.safety_checker)
+                finally:
+                    index.write_text(original_index, encoding="utf-8")
                 unet.add_adapter(LoraConfig(r=2, lora_alpha=2, target_modules=["to_q"]))
                 for name, param in unet.named_parameters():
                     if "lora_B" in name:

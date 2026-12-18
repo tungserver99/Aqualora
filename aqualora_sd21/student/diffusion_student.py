@@ -38,13 +38,14 @@ def prompt_kwargs(student):
     return {} if ARCH[student]['sd'] else {'clean_caption': False, 'max_sequence_length': 77, 'complex_human_instruction': None}
 
 
-def pipe_for(student):
+def pipe_for(student, device='cuda'):
     from diffusers import StableDiffusionPipeline, SanaPipeline
     if ARCH[student]['sd']:
         pipe = StableDiffusionPipeline.from_pretrained(path(student), torch_dtype=torch.float16, safety_checker=None,
-                                                       requires_safety_checker=False, local_files_only=True).to('cuda')
+                                                       feature_extractor=None, requires_safety_checker=False,
+                                                       local_files_only=True).to(device)
     else:
-        pipe = SanaPipeline.from_pretrained(path(student), torch_dtype=torch.bfloat16, local_files_only=True).to('cuda')
+        pipe = SanaPipeline.from_pretrained(path(student), torch_dtype=torch.bfloat16, local_files_only=True).to(device)
     pipe.vae.to(torch.float32).eval().requires_grad_(False)
     pipe.text_encoder.eval().requires_grad_(False); pipe.set_progress_bar_config(disable=True)
     return pipe
