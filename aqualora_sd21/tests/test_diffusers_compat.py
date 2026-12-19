@@ -10,6 +10,28 @@ from pathlib import Path
 
 @unittest.skipUnless(importlib.util.find_spec("diffusers"), "Diffusers is not installed")
 class DiffusersCompatibilityTests(unittest.TestCase):
+    def test_sana_uses_local_sentencepiece_tokenizer(self):
+        import sys
+        from unittest.mock import MagicMock, patch
+        from diffusers import SanaPipeline
+        from transformers import GemmaTokenizer
+
+        student_dir = Path(__file__).parents[1] / "student"
+        spec = importlib.util.spec_from_file_location("student_sana_test", student_dir / "diffusion_student.py")
+        student = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "path", [str(student_dir), *sys.path]), patch.dict(sys.modules):
+            spec.loader.exec_module(student)
+            pipeline = MagicMock()
+            tokenizer = object()
+            with patch.object(student, "path", return_value="local-sana"), \
+                 patch.object(GemmaTokenizer, "from_pretrained", return_value=tokenizer) as load_tokenizer, \
+                 patch.object(SanaPipeline, "from_pretrained", return_value=pipeline) as load_pipeline:
+                pipeline.to.return_value = pipeline
+                self.assertIs(student.pipe_for("sana", device="cpu"), pipeline)
+            load_tokenizer.assert_called_once_with(Path("local-sana") / "tokenizer", local_files_only=True)
+            self.assertIs(load_pipeline.call_args.kwargs["tokenizer"], tokenizer)
+            self.assertTrue(load_pipeline.call_args.kwargs["local_files_only"])
+
     def test_merge_teacher_verification_rejects_wrong_fusion(self):
         import torch
         from aqualora_sd21.merge_teacher import verify_fusion

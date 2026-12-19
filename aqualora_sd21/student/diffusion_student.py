@@ -45,7 +45,12 @@ def pipe_for(student, device='cuda'):
                                                        feature_extractor=None, requires_safety_checker=False,
                                                        local_files_only=True).to(device)
     else:
-        pipe = SanaPipeline.from_pretrained(path(student), torch_dtype=torch.bfloat16, local_files_only=True).to(device)
+        # The pinned SANA tokenizer.json uses BPE pairs unsupported by tokenizers 0.19.
+        # Load its native SentencePiece model through GemmaTokenizer instead.
+        from transformers import GemmaTokenizer
+        tokenizer = GemmaTokenizer.from_pretrained(Path(path(student)) / 'tokenizer', local_files_only=True)
+        pipe = SanaPipeline.from_pretrained(path(student), tokenizer=tokenizer, torch_dtype=torch.bfloat16,
+                                            local_files_only=True).to(device)
     pipe.vae.to(torch.float32).eval().requires_grad_(False)
     pipe.text_encoder.eval().requires_grad_(False); pipe.set_progress_bar_config(disable=True)
     return pipe
